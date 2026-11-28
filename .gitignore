@@ -3,3 +3,6 @@ build*/
 config/*.local.json
 config/*.local.json
 bench-results/
+*.wal
+*.snapshot
+*.snapshot.tmp
