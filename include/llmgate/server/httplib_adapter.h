@@ -2,7 +2,9 @@
 
 #include <httplib.h>
 
+#include <chrono>
 #include <cstddef>
+#include <thread>
 
 #include "llmgate/server/router.h"
 
@@ -15,8 +17,8 @@ namespace llmgate {
 inline void install_router(httplib::Server& server, const Router& router,
                            std::size_t max_body_bytes) {
     server.set_payload_max_length(max_body_bytes);
-    server.set_payload_max_length(max_body_bytes);
     server.set_tcp_nodelay(true);
+
     auto handle = [&router](const httplib::Request& req, httplib::Response& res) {
         HttpRequest request;
         request.method = req.method;
@@ -47,6 +49,19 @@ inline void install_router(httplib::Server& server, const Router& router,
     server.Delete(".*", handle);
     server.Patch(".*", handle);
     server.Options(".*", handle);
+}
+
+// Stops the server, waiting briefly if it has not started listening yet.
+// (httplib ignores stop() before listen() has begun, so a signal that arrives
+// during startup would otherwise be lost and the server would run forever.)
+// Existing requests are allowed to finish; new connections are refused.
+inline void stop_server_when_running(httplib::Server& server,
+                                     std::chrono::milliseconds max_wait = std::chrono::seconds(5)) {
+    const auto give_up = std::chrono::steady_clock::now() + max_wait;
+    while (!server.is_running() && std::chrono::steady_clock::now() < give_up) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    server.stop();
 }
 
 }  // namespace llmgate
