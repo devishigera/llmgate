@@ -60,4 +60,10 @@ void GatewayMetrics::set_breaker_state(const std::string& provider, BreakerState
         .set(value);
 }
 
+void GatewayMetrics::set_wal_errors(long long count) {
+    registry_.gauge("llmgate_budget_wal_errors",
+                    "Failed writes to the budget log since start; above 0 means usage may be lost on a crash")
+        .set(static_cast<double>(count));
+}
+
 }  // namespace llmgate

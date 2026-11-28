@@ -44,12 +44,21 @@ struct BreakerConfig {
     int cool_down_seconds = 20;
 };
 
+// Optional: keeps budget counters across restarts. An empty path turns it off.
+struct WalConfig {
+    std::string path;                       // e.g. "data/budget.wal"; snapshot goes to path + ".snapshot"
+    std::string fsync = "interval";         // "always", "interval" or "never"
+    int fsync_interval_ms = 100;            // used when fsync is "interval"
+    long long snapshot_every_records = 1000;
+};
+
 struct Config {
     std::string listen_host = "0.0.0.0";
     int listen_port = 8080;
     std::size_t max_body_bytes = 1048576;
     CacheConfig cache;
     BreakerConfig circuit_breaker;
+    WalConfig wal;
     std::vector<ProviderConfig> providers;
     std::vector<KeyConfig> keys;
 };
