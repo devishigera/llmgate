@@ -54,7 +54,7 @@ double as_number(const json& v, const std::string& path) {
     return v.get<double>();
 }
 
-// Optional field: returns nullptr when the key is absent.
+// Optional field: returns the default when the key is absent.
 const json* find(const json& obj, const std::string& key) {
     auto it = obj.find(key);
     return it == obj.end() ? nullptr : &*it;
@@ -130,6 +130,28 @@ void parse_breaker(const json& v, Config& cfg) {
     }
 }
 
+void parse_wal(const json& v, Config& cfg) {
+    expect_object(v, "wal");
+    reject_unknown(v, {"path", "fsync", "fsync_interval_ms", "snapshot_every_records"}, "wal");
+    if (const json* x = find(v, "path")) {
+        cfg.wal.path = as_string(*x, "wal.path");
+        if (cfg.wal.path.empty()) fail("wal.path must not be empty (leave out \"wal\" to turn it off)");
+    }
+    if (const json* x = find(v, "fsync")) {
+        cfg.wal.fsync = as_string(*x, "wal.fsync");
+        if (cfg.wal.fsync != "always" && cfg.wal.fsync != "interval" && cfg.wal.fsync != "never") {
+            fail("wal.fsync must be \"always\", \"interval\" or \"never\"");
+        }
+    }
+    if (const json* x = find(v, "fsync_interval_ms")) {
+        cfg.wal.fsync_interval_ms = static_cast<int>(int_in_range(*x, "wal.fsync_interval_ms", 1, 60000));
+    }
+    if (const json* x = find(v, "snapshot_every_records")) {
+        cfg.wal.snapshot_every_records = int_in_range(*x, "wal.snapshot_every_records", 1, 1000000000);
+    }
+    if (cfg.wal.path.empty()) fail("wal.path is required when \"wal\" is given");
+}
+
 void parse_providers(const json& v, Config& cfg) {
     expect_array(v, "providers");
     const json& arr = v;
@@ -139,7 +161,7 @@ void parse_providers(const json& v, Config& cfg) {
     for (std::size_t i = 0; i < arr.size(); ++i) {
         const std::string base = "providers[" + std::to_string(i) + "]";
         expect_object(arr[i], base);
-        const json& obj = arr[i];
+    const json& obj = arr[i];
         reject_unknown(obj, {"name", "type", "url", "timeout_ms", "priority"}, base);
 
         ProviderConfig p;
@@ -186,7 +208,7 @@ void parse_keys(const json& v, Config& cfg) {
     for (std::size_t i = 0; i < arr.size(); ++i) {
         const std::string base = "keys[" + std::to_string(i) + "]";
         expect_object(arr[i], base);
-        const json& obj = arr[i];
+    const json& obj = arr[i];
         reject_unknown(obj, {"team", "key_sha256", "rate_limit", "daily_token_budget"}, base);
 
         KeyConfig k;
@@ -207,7 +229,7 @@ void parse_keys(const json& v, Config& cfg) {
         if (const json* x = find(obj, "rate_limit")) {
             const std::string rl = join(base, "rate_limit");
             expect_object(*x, rl);
-            const json& rlobj = *x;
+    const json& rlobj = *x;
             reject_unknown(rlobj, {"burst", "per_second"}, rl);
             if (const json* b = find(rlobj, "burst")) {
                 k.rate_limit.burst = as_number(*b, join(rl, "burst"));
@@ -231,7 +253,7 @@ void parse_keys(const json& v, Config& cfg) {
 Config parse_config(const json& root) {
     if (!root.is_object()) fail("the top level must be a JSON object { ... }");
     reject_unknown(root, {"listen", "max_body_bytes", "cache", "providers",
-                          "circuit_breaker", "keys"}, "");
+                          "circuit_breaker", "wal", "keys"}, "");
 
     Config cfg;
     if (const json* x = find(root, "listen")) parse_listen(as_string(*x, "listen"), cfg);
@@ -241,7 +263,8 @@ Config parse_config(const json& root) {
     }
     if (const json* x = find(root, "cache")) parse_cache(*x, cfg);
     if (const json* x = find(root, "circuit_breaker")) parse_breaker(*x, cfg);
-        parse_providers(require(root, "providers", ""), cfg);
+    if (const json* x = find(root, "wal")) parse_wal(*x, cfg);
+    parse_providers(require(root, "providers", ""), cfg);
     parse_keys(require(root, "keys", ""), cfg);
     return cfg;
 }
@@ -284,6 +307,11 @@ std::string describe(const Config& c) {
     out << "config: cache capacity=" << c.cache.capacity << " ttl=" << c.cache.ttl_seconds << "s\n";
     out << "config: circuit_breaker threshold=" << c.circuit_breaker.failure_threshold
         << " cool_down=" << c.circuit_breaker.cool_down_seconds << "s\n";
+    if (!c.wal.path.empty()) {
+        out << "config: wal path=" << c.wal.path << " fsync=" << c.wal.fsync;
+        if (c.wal.fsync == "interval") out << " every " << c.wal.fsync_interval_ms << "ms";
+        out << " snapshot_every=" << c.wal.snapshot_every_records << " records\n";
+    }
     for (const auto& p : c.providers) {
         out << "config: provider " << p.name << " type=" << p.type
             << " priority=" << p.priority << " timeout=" << p.timeout_ms << "ms\n";

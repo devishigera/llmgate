@@ -21,6 +21,7 @@ namespace llmgate {
 //   llmgate_breaker_state{provider}               0 closed, 1 open, 2 half-open
 //   llmgate_failovers_total                       times a request moved to the next provider
 //   llmgate_tokens_total{team}                    tokens used by each team (not counting cache hits)
+//   llmgate_budget_wal_errors                     failed budget-log writes (only when the log is enabled)
 //
 // Labels come only from the configuration (team and provider names), never from
 // request data: a label with unbounded values (keys, prompts) would create
@@ -45,6 +46,8 @@ public:
     void provider_call(const std::string& provider, double seconds, bool ok);
     void tokens(const std::string& team, long long count);
     void set_breaker_state(const std::string& provider, BreakerState state);
+    // Failed writes to the budget log since start. Above zero = budgets might not survive a crash.
+    void set_wal_errors(long long count);
 
     // The page served by GET /metrics.
     std::string render() const { return registry_.render(); }

@@ -46,6 +46,7 @@ App::App(const Config& config, Clock clock, WallClock wall_clock, Sleeper sleepe
         for (const auto& status : providers_.status()) {
             metrics_.set_breaker_state(status.name, status.breaker);
         }
+        if (wal_) metrics_.set_wal_errors(static_cast<long long>(budget_.persistence_errors()));
         HttpResponse response;
         response.status = 200;
         response.body = metrics_.render();
@@ -55,6 +56,30 @@ App::App(const Config& config, Clock clock, WallClock wall_clock, Sleeper sleepe
 
     providers_.set_metrics(&metrics_);
     providers_.set_logger(logger);
+
+    // Budgets that survive a restart (optional). Throws std::runtime_error if the
+    // log file cannot be opened, so a typo in the path is noticed at startup.
+    if (!config.wal.path.empty()) {
+        WalOptions options;
+        options.path = config.wal.path;
+        parse_fsync_policy(config.wal.fsync, options.fsync);
+        options.fsync_interval = std::chrono::milliseconds(config.wal.fsync_interval_ms);
+        wal_ = std::make_unique<WriteAheadLog>(options, clock);
+        const RecoveryReport r = budget_.enable_persistence(
+            *wal_, config.wal.path + ".snapshot",
+            static_cast<std::uint64_t>(config.wal.snapshot_every_records));
+        std::string note = "budget log: recovered " + std::to_string(r.keys) + " key(s) with usage today (" +
+                           (r.snapshot_loaded ? "snapshot + " : "no snapshot, ") +
+                           std::to_string(r.wal_records_applied) + " log record(s))";
+        notes_.push_back(note);
+        if (r.snapshot_invalid) {
+            notes_.push_back("WARNING budget log: the snapshot file failed its checks and was ignored");
+        }
+        if (r.wal_bytes_discarded > 0) {
+            notes_.push_back("budget log: cut off " + std::to_string(r.wal_bytes_discarded) +
+                             " byte(s) of an unfinished record (normal after a crash)");
+        }
+    }
 
     // One provider (with its own circuit breaker) per config entry. The router
     // tries them in priority order and fails over when one is down.
@@ -94,6 +119,20 @@ App::App(const Config& config, Clock clock, WallClock wall_clock, Sleeper sleepe
     router_.add("POST", "/v1/chat", [this](const HttpRequest& request) {
         return chat_->handle(request);
     });
+}
+
+
+void App::shutdown() {
+    if (!wal_) return;
+    try {
+        budget_.snapshot();  // also empties the log
+    } catch (const std::exception&) {
+        // The log still holds the data; a failed final snapshot loses nothing.
+    }
+    try {
+        budget_.flush();
+    } catch (const std::exception&) {
+    }
 }
 
 }  // namespace llmgate

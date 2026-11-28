@@ -6,6 +6,7 @@
 
 #include "llmgate/auth/key_store.h"
 #include "llmgate/budget/budget_tracker.h"
+#include "llmgate/budget/wal.h"
 #include "llmgate/config/config.h"
 #include "llmgate/handlers/chat_handler.h"
 #include "llmgate/handlers/usage_handler.h"
@@ -50,6 +51,14 @@ public:
     // (for example "using provider 'ollama' (ollama), priority 1").
     const std::vector<std::string>& notes() const { return notes_; }
 
+    // Called once when the server has stopped: forces the budget log to disk and
+    // writes a final snapshot (so the next start is instant). Never throws.
+    // Does nothing when the log is not enabled.
+    void shutdown();
+
+    // The budget counters (and their persistence status).
+    const BudgetTracker& budget() const { return budget_; }
+
 private:
     std::vector<std::string> notes_;
     KeyStore keys_;
@@ -57,6 +66,7 @@ private:
     ChatCache cache_;
     GatewayMetrics metrics_;
     ProviderRouter providers_;
+    std::unique_ptr<WriteAheadLog> wal_;  // declared before budget_: outlives it
     BudgetTracker budget_;
     std::unique_ptr<ChatHandler> chat_;
     std::unique_ptr<UsageHandler> usage_;

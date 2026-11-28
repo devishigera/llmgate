@@ -5,6 +5,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 
 #include "llmgate/app/app.h"
@@ -100,8 +101,15 @@ int main(int argc, char** argv) {
     std::cerr << llmgate::describe(config);
 
     // 5. Build the gateway and connect it to the HTTP server
-    llmgate::App app(config, llmgate::real_clock(), llmgate::real_wall_clock(),
-                     llmgate::real_sleeper(), &logger);
+    std::unique_ptr<llmgate::App> app_holder;
+    try {
+        app_holder = std::make_unique<llmgate::App>(config, llmgate::real_clock(), llmgate::real_wall_clock(),
+                                                    llmgate::real_sleeper(), &logger);
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
+    llmgate::App& app = *app_holder;
     for (const auto& note : app.notes()) std::cerr << "startup: " << note << "\n";
 
     httplib::Server server;
@@ -144,6 +152,7 @@ int main(int argc, char** argv) {
     logger.info("listening", {{"host", config.listen_host}, {"port", config.listen_port}});
 
     const bool served = server.listen_after_bind();
+    app.shutdown();  // flush the budget log and write a final snapshot
     deadline.cancel();
 
     if (guard.triggered()) {
