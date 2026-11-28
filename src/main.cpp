@@ -1,5 +1,8 @@
 #include <httplib.h>
 
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -8,6 +11,7 @@
 #include "llmgate/config/config.h"
 #include "llmgate/server/httplib_adapter.h"
 #include "llmgate/util/logger.h"
+#include "llmgate/util/shutdown.h"
 
 namespace {
 
@@ -17,6 +21,8 @@ void print_usage(const char* program) {
               << "  --help            show this message\n"
               << "Environment: LLMGATE_PORT overrides the listen port.\n"
               << "             LLMGATE_LOG_LEVEL is debug, info (default), warn, error or off.\n"
+              << "             LLMGATE_SHUTDOWN_SECONDS (default 10) is how long to wait for\n"
+              << "             running requests after SIGTERM or SIGINT before forcing exit.\n"
               << "Request logs are JSON lines on stdout; startup messages go to stderr.\n";
 }
 
@@ -79,6 +85,17 @@ int main(int argc, char** argv) {
     }
     llmgate::Logger logger(std::cout, log_level);
 
+    // 4b. How long running requests get to finish after SIGTERM/SIGINT.
+    int shutdown_seconds = 10;
+    if (const char* env_wait = std::getenv("LLMGATE_SHUTDOWN_SECONDS")) {
+        int value = 0;
+        if (!llmgate::parse_port(env_wait, value) || value > 3600) {
+            std::cerr << "error: LLMGATE_SHUTDOWN_SECONDS must be a number from 1 to 3600\n";
+            return 2;
+        }
+        shutdown_seconds = value;
+    }
+
     // Human-readable startup messages go to stderr, so stdout holds only JSON lines.
     std::cerr << llmgate::describe(config);
 
@@ -90,12 +107,53 @@ int main(int argc, char** argv) {
     httplib::Server server;
     llmgate::install_router(server, app.router(), config.max_body_bytes);
 
+    // 6. Graceful shutdown. The guard must exist before any server thread starts.
+    //    First SIGTERM/SIGINT: stop accepting, let running requests finish (with a
+    //    deadline). Second signal: give up waiting and exit at once.
+    std::atomic<long long> shutdown_began_ms{0};
+    const auto steady_ms = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    llmgate::ShutdownDeadline deadline(std::chrono::seconds(shutdown_seconds), [&logger, shutdown_seconds] {
+        logger.error("shutdown_timeout", {{"waited_seconds", shutdown_seconds}});
+        std::cerr << "shutdown: requests did not finish in time, exiting\n";
+        std::_Exit(1);
+    });
+    llmgate::ShutdownGuard guard(
+        {SIGTERM, SIGINT},
+        [&](int signal_number) {
+            logger.info("shutdown_started", {{"signal", llmgate::signal_name(signal_number)},
+                                             {"wait_seconds", shutdown_seconds}});
+            shutdown_began_ms = steady_ms();
+            deadline.start();
+            llmgate::stop_server_when_running(server);
+        },
+        [&logger](int signal_number) {
+            logger.warn("shutdown_forced", {{"signal", llmgate::signal_name(signal_number)}});
+            std::_Exit(130);
+        });
+
+    if (!server.bind_to_port(config.listen_host, config.listen_port)) {
+        std::cerr << "Failed to listen on " << config.listen_host << ":"
+                  << config.listen_port << std::endl;
+        return 1;
+    }
     std::cerr << "LLMGate listening on " << config.listen_host << ":" << config.listen_port
               << std::endl;
     logger.info("listening", {{"host", config.listen_host}, {"port", config.listen_port}});
-    if (!server.listen(config.listen_host, config.listen_port)) {
-        std::cerr << "Failed to listen on " << config.listen_host << ":"
-                  << config.listen_port << std::endl;
+
+    const bool served = server.listen_after_bind();
+    deadline.cancel();
+
+    if (guard.triggered()) {
+        logger.info("shutdown_complete", {{"signal", llmgate::signal_name(guard.signal_received())},
+                                          {"drain_ms", steady_ms() - shutdown_began_ms.load()}});
+        std::cerr << "LLMGate stopped" << std::endl;
+        return 0;
+    }
+    if (!served) {
+        std::cerr << "Server stopped unexpectedly" << std::endl;
         return 1;
     }
     return 0;
