@@ -152,6 +152,30 @@ void parse_wal(const json& v, Config& cfg) {
     if (cfg.wal.path.empty()) fail("wal.path is required when \"wal\" is given");
 }
 
+void parse_server(const json& v, Config& cfg) {
+    expect_object(v, "server");
+    reject_unknown(v, {"backend", "worker_threads", "max_connections", "idle_timeout_seconds",
+                       "request_timeout_seconds"}, "server");
+    if (const json* x = find(v, "backend")) {
+        cfg.server.backend = as_string(*x, "server.backend");
+        if (cfg.server.backend != "httplib" && cfg.server.backend != "epoll") {
+            fail("server.backend must be \"httplib\" or \"epoll\"");
+        }
+    }
+    if (const json* x = find(v, "worker_threads")) {
+        cfg.server.worker_threads = static_cast<int>(int_in_range(*x, "server.worker_threads", 1, 4096));
+    }
+    if (const json* x = find(v, "max_connections")) {
+        cfg.server.max_connections = static_cast<int>(int_in_range(*x, "server.max_connections", 1, 1000000));
+    }
+    if (const json* x = find(v, "idle_timeout_seconds")) {
+        cfg.server.idle_timeout_seconds = static_cast<int>(int_in_range(*x, "server.idle_timeout_seconds", 1, 86400));
+    }
+    if (const json* x = find(v, "request_timeout_seconds")) {
+        cfg.server.request_timeout_seconds = static_cast<int>(int_in_range(*x, "server.request_timeout_seconds", 1, 3600));
+    }
+}
+
 void parse_providers(const json& v, Config& cfg) {
     expect_array(v, "providers");
     const json& arr = v;
@@ -253,7 +277,7 @@ void parse_keys(const json& v, Config& cfg) {
 Config parse_config(const json& root) {
     if (!root.is_object()) fail("the top level must be a JSON object { ... }");
     reject_unknown(root, {"listen", "max_body_bytes", "cache", "providers",
-                          "circuit_breaker", "wal", "keys"}, "");
+                          "circuit_breaker", "wal", "server", "keys"}, "");
 
     Config cfg;
     if (const json* x = find(root, "listen")) parse_listen(as_string(*x, "listen"), cfg);
@@ -264,6 +288,7 @@ Config parse_config(const json& root) {
     if (const json* x = find(root, "cache")) parse_cache(*x, cfg);
     if (const json* x = find(root, "circuit_breaker")) parse_breaker(*x, cfg);
     if (const json* x = find(root, "wal")) parse_wal(*x, cfg);
+    if (const json* x = find(root, "server")) parse_server(*x, cfg);
     parse_providers(require(root, "providers", ""), cfg);
     parse_keys(require(root, "keys", ""), cfg);
     return cfg;
@@ -307,6 +332,12 @@ std::string describe(const Config& c) {
     out << "config: cache capacity=" << c.cache.capacity << " ttl=" << c.cache.ttl_seconds << "s\n";
     out << "config: circuit_breaker threshold=" << c.circuit_breaker.failure_threshold
         << " cool_down=" << c.circuit_breaker.cool_down_seconds << "s\n";
+    out << "config: server backend=" << c.server.backend;
+    if (c.server.backend == "epoll") {
+        out << " workers=" << c.server.worker_threads << " max_connections=" << c.server.max_connections
+            << " idle=" << c.server.idle_timeout_seconds << "s request=" << c.server.request_timeout_seconds << "s";
+    }
+    out << "\n";
     if (!c.wal.path.empty()) {
         out << "config: wal path=" << c.wal.path << " fsync=" << c.wal.fsync;
         if (c.wal.fsync == "interval") out << " every " << c.wal.fsync_interval_ms << "ms";

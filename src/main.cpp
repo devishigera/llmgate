@@ -10,6 +10,8 @@
 
 #include "llmgate/app/app.h"
 #include "llmgate/config/config.h"
+#include "llmgate/server/epoll_server.h"
+#include "llmgate/server/http_server.h"
 #include "llmgate/server/httplib_adapter.h"
 #include "llmgate/util/logger.h"
 #include "llmgate/util/shutdown.h"
@@ -112,8 +114,26 @@ int main(int argc, char** argv) {
     llmgate::App& app = *app_holder;
     for (const auto& note : app.notes()) std::cerr << "startup: " << note << "\n";
 
-    httplib::Server server;
-    llmgate::install_router(server, app.router(), config.max_body_bytes);
+    // Pick the HTTP engine (config "server.backend"). Handlers and routes are the
+    // same either way: they only see HttpRequest and HttpResponse.
+    std::unique_ptr<llmgate::HttpServer> server;
+    if (config.server.backend == "epoll") {
+#ifdef __linux__
+        llmgate::EpollServerOptions options;
+        options.worker_threads = static_cast<std::size_t>(config.server.worker_threads);
+        options.max_connections = static_cast<std::size_t>(config.server.max_connections);
+        options.max_body_bytes = config.max_body_bytes;
+        options.idle_timeout = std::chrono::seconds(config.server.idle_timeout_seconds);
+        options.request_timeout = std::chrono::seconds(config.server.request_timeout_seconds);
+        server = std::make_unique<llmgate::EpollServer>(app.router(), options);
+#else
+        std::cerr << "error: server.backend \"epoll\" needs Linux (epoll is a Linux feature); "
+                     "use \"httplib\" on this system\n";
+        return 2;
+#endif
+    } else {
+        server = std::make_unique<llmgate::HttplibServer>(app.router(), config.max_body_bytes);
+    }
 
     // 6. Graceful shutdown. The guard must exist before any server thread starts.
     //    First SIGTERM/SIGINT: stop accepting, let running requests finish (with a
@@ -135,23 +155,24 @@ int main(int argc, char** argv) {
                                              {"wait_seconds", shutdown_seconds}});
             shutdown_began_ms = steady_ms();
             deadline.start();
-            llmgate::stop_server_when_running(server);
+            server->stop();
         },
         [&logger](int signal_number) {
             logger.warn("shutdown_forced", {{"signal", llmgate::signal_name(signal_number)}});
             std::_Exit(130);
         });
 
-    if (!server.bind_to_port(config.listen_host, config.listen_port)) {
+    if (!server->bind(config.listen_host, config.listen_port)) {
         std::cerr << "Failed to listen on " << config.listen_host << ":"
                   << config.listen_port << std::endl;
         return 1;
     }
     std::cerr << "LLMGate listening on " << config.listen_host << ":" << config.listen_port
               << std::endl;
-    logger.info("listening", {{"host", config.listen_host}, {"port", config.listen_port}});
+    logger.info("listening", {{"host", config.listen_host}, {"port", config.listen_port},
+                              {"backend", config.server.backend}});
 
-    const bool served = server.listen_after_bind();
+    const bool served = server->run();
     app.shutdown();  // flush the budget log and write a final snapshot
     deadline.cancel();
 

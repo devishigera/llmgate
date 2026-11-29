@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <thread>
 
+#include "llmgate/server/http_server.h"
 #include "llmgate/server/router.h"
 
 namespace llmgate {
@@ -64,4 +65,32 @@ inline void stop_server_when_running(httplib::Server& server,
     server.stop();
 }
 
+// The cpp-httplib engine behind the common HttpServer interface.
+class HttplibServer : public HttpServer {
+public:
+    HttplibServer(const Router& router, std::size_t max_body_bytes) {
+        install_router(server_, router, max_body_bytes);
+    }
+
+    bool bind(const std::string& host, int port) override {
+        if (port == 0) {
+            const int chosen = server_.bind_to_any_port(host);
+            if (chosen < 0) return false;
+            port_ = chosen;
+            return true;
+        }
+        if (!server_.bind_to_port(host, port)) return false;
+        port_ = port;
+        return true;
+    }
+    bool run() override { return server_.listen_after_bind(); }
+    void stop() override { stop_server_when_running(server_); }
+    int port() const override { return port_; }
+
+private:
+    httplib::Server server_;
+    int port_ = 0;
+};
+
 }  // namespace llmgate
+
