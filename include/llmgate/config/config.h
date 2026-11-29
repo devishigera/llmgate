@@ -52,6 +52,18 @@ struct WalConfig {
     long long snapshot_every_records = 1000;
 };
 
+// Which HTTP engine runs the gateway.
+//   "httplib": the portable cpp-httplib server (thread per connection). Works everywhere.
+//   "epoll":   our own event-driven server (Linux only). One thread watches all
+//              connections; handlers run on `worker_threads` workers.
+struct ServerConfig {
+    std::string backend = "httplib";
+    int worker_threads = 64;          // epoll only: how many requests can be inside a handler at once
+    int max_connections = 10000;      // epoll only
+    int idle_timeout_seconds = 30;    // epoll only: close connections that sit idle this long
+    int request_timeout_seconds = 10; // epoll only: a request must fully arrive within this long
+};
+
 struct Config {
     std::string listen_host = "0.0.0.0";
     int listen_port = 8080;
@@ -59,6 +71,7 @@ struct Config {
     CacheConfig cache;
     BreakerConfig circuit_breaker;
     WalConfig wal;
+    ServerConfig server;
     std::vector<ProviderConfig> providers;
     std::vector<KeyConfig> keys;
 };
