@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -71,6 +72,13 @@ public:
 
     ChatResponse chat(const ChatRequest& request);
 
+    // The streaming version: pieces of text go to `on_delta` as the provider produces them.
+    // Retry and failover work exactly as in chat(), but only until the first piece has been
+    // sent: after that the client already has part of the answer, so a failure ends the
+    // stream instead (StreamInterrupted is thrown). If on_delta returns false the call is
+    // abandoned and StreamCancelled is thrown; that is not counted as a provider failure.
+    ChatResponse chat_stream(const ChatRequest& request, const DeltaSink& on_delta);
+
     // How many times a request moved on to the next provider after a failure.
     long long failover_count() const { return failovers_.load(); }
 
@@ -88,6 +96,9 @@ private:
         int priority = 0;
         std::chrono::milliseconds timeout{30000};
     };
+
+    using Call = std::function<ChatResponse(Provider&, std::chrono::milliseconds)>;
+    ChatResponse dispatch(const Call& call);
 
     void insert(Entry entry);
     std::uint64_t next_seed();

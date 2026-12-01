@@ -47,6 +47,28 @@ std::uint64_t ProviderRouter::next_seed() {
 }
 
 ChatResponse ProviderRouter::chat(const ChatRequest& request) {
+    return dispatch([&](Provider& provider, std::chrono::milliseconds timeout) { return provider.chat(request, timeout); });
+}
+
+ChatResponse ProviderRouter::chat_stream(const ChatRequest& request, const DeltaSink& on_delta) {
+    bool emitted = false;  // has the client been sent any text yet?
+    auto tracking_sink = [&](const std::string& text) {
+        emitted = true;
+        return on_delta(text);
+    };
+    return dispatch([&](Provider& provider, std::chrono::milliseconds timeout) {
+        try {
+            return provider.chat_stream(request, timeout, tracking_sink);
+        } catch (const ProviderError& e) {
+            // After the first piece, retrying would repeat text and another provider would start
+            // a different answer. Turn it into a failure that nothing retries.
+            if (emitted) throw StreamInterrupted(e.what(), e.timeout());
+            throw;
+        }
+    });
+}
+
+ChatResponse ProviderRouter::dispatch(const Call& call) {
     // One private random engine per call: no sharing between threads, and
     // still repeatable because its seed comes from the seeded source.
     std::mt19937_64 rng(next_seed());
@@ -75,11 +97,26 @@ ChatResponse ProviderRouter::chat(const ChatRequest& request) {
         // or record_failure(), whatever happens inside.
         try {
             ChatResponse response = call_with_retry(
-                retry_, [&] { return entry.provider->chat(request, entry.timeout); }, sleeper_,
+                retry_, [&] { return call(*entry.provider, entry.timeout); }, sleeper_,
                 rng, clock_);
             entry.breaker->record_success();
             record_call(true);
             return response;
+        } catch (const StreamCancelled&) {
+            // The client left. The provider did nothing wrong.
+            entry.breaker->record_success();
+            record_call(true);
+            throw;
+        } catch (const StreamInterrupted&) {
+            entry.breaker->record_failure();
+            record_call(false);
+            if (logger_ != nullptr) {
+                logger_->warn("provider_failed", {{"provider", entry.provider->name()},
+                                                  {"transient", true},
+                                                  {"timeout", false},
+                                                  {"mid_stream", true}});
+            }
+            throw;
         } catch (const ProviderError& e) {
             entry.breaker->record_failure();
             record_call(false);
