@@ -375,3 +375,74 @@ TEST(SerializeResponse, OutputCanBeReadBackByTheRequestStyleRules) {
     ASSERT_NE(split, std::string::npos);
     EXPECT_EQ(text.size() - (split + 4), 10000u);
 }
+
+// ---- streaming responses -----------------------------------------------------
+
+TEST(StreamHead, ChunkedHeadHasNoContentLength) {
+    HttpResponse r;
+    r.headers["content-type"] = "text/event-stream";
+    r.headers["content-length"] = "99";       // must be dropped
+    r.headers["Transfer-Encoding"] = "gzip";  // must be replaced
+    const std::string head = serialize_stream_head(r, true, true);
+    EXPECT_EQ(head.rfind("HTTP/1.1 200 OK\r\n", 0), 0u);
+    EXPECT_NE(head.find("content-type: text/event-stream\r\n"), std::string::npos);
+    EXPECT_NE(head.find("transfer-encoding: chunked\r\n"), std::string::npos);
+    EXPECT_NE(head.find("connection: keep-alive\r\n"), std::string::npos);
+    EXPECT_EQ(head.find("content-length"), std::string::npos);
+    EXPECT_EQ(head.find("gzip"), std::string::npos);
+    EXPECT_EQ(head.substr(head.size() - 4), "\r\n\r\n");
+}
+
+TEST(StreamHead, Http10HeadIsNotChunkedAndCloses) {
+    HttpResponse r;
+    r.headers["content-type"] = "text/event-stream";
+    const std::string head = serialize_stream_head(r, /*keep_alive=*/true, /*chunked=*/false);
+    EXPECT_EQ(head.find("transfer-encoding"), std::string::npos);
+    EXPECT_NE(head.find("connection: close\r\n"), std::string::npos);  // the end of the body is the close
+}
+
+TEST(StreamHead, KeepAliveFalseSaysClose) {
+    HttpResponse r;
+    EXPECT_NE(serialize_stream_head(r, false, true).find("connection: close\r\n"), std::string::npos);
+}
+
+TEST(StreamHead, HeaderValuesCannotInjectHeaders) {
+    HttpResponse r;
+    r.headers["x-note"] = "a\r\nset-cookie: evil=1";
+    const std::string head = serialize_stream_head(r, true, true);
+    EXPECT_EQ(head.find("\r\nset-cookie"), std::string::npos);
+}
+
+TEST(StreamHead, ErrorStatusesGetTheirReasonPhrase) {
+    HttpResponse r;
+    r.status = 502;
+    EXPECT_EQ(serialize_stream_head(r, true, true).rfind("HTTP/1.1 502 Bad Gateway\r\n", 0), 0u);
+}
+
+TEST(EncodeChunk, FramesDataWithItsHexLength) {
+    EXPECT_EQ(encode_chunk("hello"), "5\r\nhello\r\n");
+    EXPECT_EQ(encode_chunk(std::string(255, 'x')), "ff\r\n" + std::string(255, 'x') + "\r\n");
+    EXPECT_EQ(encode_chunk(std::string(4096, 'y')).substr(0, 6), "1000\r\n");
+}
+
+TEST(EncodeChunk, EmptyDataGivesNothingBecauseAZeroChunkWouldEndTheBody) {
+    EXPECT_EQ(encode_chunk(""), "");
+}
+
+TEST(EncodeChunk, DataContainingCrLfIsFramedByLengthNotByContent) {
+    const std::string data = "a\r\n0\r\n\r\nb";
+    EXPECT_EQ(encode_chunk(data), "9\r\n" + data + "\r\n");
+}
+
+TEST(EncodeChunk, FinalChunkIsZeroAndABlankLine) {
+    EXPECT_EQ(std::string(kFinalChunk), "0\r\n\r\n");
+}
+
+TEST(ParseRequest, RemembersWhetherTheClientSpokeHttp10) {
+    ParsedRequest p;
+    ASSERT_EQ(parse_http_request("GET / HTTP/1.0\r\n\r\n", ParseLimits{}, p), ParseStatus::Complete);
+    EXPECT_FALSE(p.http11);
+    ParsedRequest q;
+    ASSERT_EQ(parse_http_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n", ParseLimits{}, q), ParseStatus::Complete);
+    EXPECT_TRUE(q.http11);
+}

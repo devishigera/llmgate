@@ -23,6 +23,7 @@
 
 #include "llmgate/app/app.h"
 #include "llmgate/server/epoll_server.h"
+#include "llmgate/server/httplib_adapter.h"
 #include "llmgate/util/sha256.h"
 
 using namespace llmgate;
@@ -78,17 +79,16 @@ public:
         return true;
     }
 
-    // Reads one response (status line, headers, and a body of content-length bytes).
-    Reply read_reply(bool head = false) {
-        Reply reply;
+    // Reads status line and headers only.
+    bool read_head_into(Reply& reply) {
         while (buffer_.find("\r\n\r\n") == std::string::npos) {
-            if (!fill()) return reply;
+            if (!fill()) return false;
         }
         const std::size_t end = buffer_.find("\r\n\r\n");
         const std::string head_text = buffer_.substr(0, end);
         std::size_t line_end = head_text.find("\r\n");
         const std::string status_line = head_text.substr(0, line_end);
-        if (status_line.size() < 12) return reply;
+        if (status_line.size() < 12) return false;
         reply.status = std::atoi(status_line.substr(9, 3).c_str());
         std::size_t pos = line_end == std::string::npos ? head_text.size() : line_end + 2;
         while (pos < head_text.size()) {
@@ -100,6 +100,13 @@ public:
             pos = eol + 2;
         }
         buffer_.erase(0, end + 4);
+        return true;
+    }
+
+    // Reads one response (status line, headers, and a body of content-length bytes).
+    Reply read_reply(bool head = false) {
+        Reply reply;
+        if (!read_head_into(reply)) return reply;
         std::size_t length = 0;
         if (reply.status >= 200 && !head && reply.headers.count("content-length")) {
             length = static_cast<std::size_t>(std::stoull(reply.headers["content-length"]));
@@ -111,6 +118,58 @@ public:
         buffer_.erase(0, length);
         reply.ok = true;
         return reply;
+    }
+
+    // Streaming: the head, then chunks one by one.
+    Reply read_stream_head() {
+        Reply reply;
+        reply.ok = read_head_into(reply);
+        return reply;
+    }
+    enum class Chunk { Data, End, Error };
+    Chunk next_chunk(std::string& data) {
+        while (true) {
+            const std::size_t eol = buffer_.find("\r\n");
+            if (eol == std::string::npos) {
+                if (!fill()) return Chunk::Error;
+                continue;
+            }
+            const std::size_t size = std::stoul(buffer_.substr(0, eol), nullptr, 16);
+            if (size == 0) {
+                while (buffer_.size() < eol + 4) {
+                    if (!fill()) return Chunk::Error;
+                }
+                buffer_.erase(0, eol + 4);
+                return Chunk::End;
+            }
+            while (buffer_.size() < eol + 2 + size + 2) {
+                if (!fill()) return Chunk::Error;
+            }
+            data = buffer_.substr(eol + 2, size);
+            buffer_.erase(0, eol + 2 + size + 2);
+            return Chunk::Data;
+        }
+    }
+    // All chunks up to the final one; true if the stream ended cleanly.
+    bool read_stream_body(std::string& body, std::vector<std::string>* pieces = nullptr) {
+        std::string data;
+        while (true) {
+            const Chunk c = next_chunk(data);
+            if (c == Chunk::Error) return false;
+            if (c == Chunk::End) return true;
+            body += data;
+            if (pieces != nullptr) pieces->push_back(data);
+        }
+    }
+    // Everything until the server closes the connection (for HTTP/1.0 streams).
+    std::string read_until_close() {
+        std::string all = buffer_;
+        buffer_.clear();
+        while (fill()) {
+            all += buffer_;
+            buffer_.clear();
+        }
+        return all;
     }
 
     // True once the server has closed the connection (discarding anything it still sends).
@@ -155,6 +214,10 @@ struct Fixture {
     Router router;
     std::atomic<int> slow_ms{0};
     std::atomic<int> hits{0};
+    std::atomic<int> pieces{5};          // /stream sends this many pieces...
+    std::atomic<int> piece_delay_ms{0};  // ...with this pause before each
+    std::atomic<int> produced{0};        // pieces handed to the server so far (all stream routes)
+    std::atomic<int> aborted{0};         // streams that stopped because write() said the client is gone
     std::unique_ptr<EpollServer> server;
     std::thread thread;
     std::atomic<bool> run_returned{false};
@@ -204,6 +267,59 @@ struct Fixture {
         router.add("GET", "/retry", [](const HttpRequest&) {
             HttpResponse response = error_response(429, "rate_limited", "slow down");
             response.headers["retry-after"] = "7";
+            return response;
+        });
+        router.add("GET", "/stream", [this](const HttpRequest&) {
+            HttpResponse response;
+            response.headers["content-type"] = "text/plain";
+            response.stream = [this](StreamWriter& w) {
+                for (int i = 0; i < pieces.load(); ++i) {
+                    if (piece_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(piece_delay_ms.load()));
+                    if (!w.write("piece " + std::to_string(i) + "\n")) {
+                        ++aborted;
+                        return;
+                    }
+                    ++produced;
+                }
+            };
+            return response;
+        });
+        router.add("GET", "/stream-forever", [this](const HttpRequest&) {
+            HttpResponse response;
+            response.stream = [this](StreamWriter& w) {
+                while (true) {
+                    std::this_thread::sleep_for(20ms);
+                    if (!w.write("tick\n")) {
+                        ++aborted;
+                        return;
+                    }
+                    ++produced;
+                }
+            };
+            return response;
+        });
+        router.add("GET", "/stream-big", [this](const HttpRequest&) {
+            HttpResponse response;
+            response.headers["content-type"] = "application/octet-stream";
+            response.stream = [this](StreamWriter& w) {
+                for (int i = 0; i < 400; ++i) {  // 400 x 64 KB = 25 MB
+                    std::string piece(64 * 1024, static_cast<char>('a' + i % 26));
+                    piece.replace(0, 8, (std::to_string(1000000 + i) + "|").substr(0, 8));
+                    if (!w.write(piece)) {
+                        ++aborted;
+                        return;
+                    }
+                    ++produced;
+                }
+            };
+            return response;
+        });
+        router.add("GET", "/stream-throws", [](const HttpRequest&) {
+            HttpResponse response;
+            response.stream = [](StreamWriter& w) {
+                w.write("before the failure\n");
+                throw std::runtime_error("producer bug");
+            };
             return response;
         });
         server = std::make_unique<EpollServer>(router, options);
@@ -916,6 +1032,403 @@ TEST(EpollGateway, GivesTheSameAnswersAsTheOtherServerEngine) {
         ASSERT_TRUE(rb);
         EXPECT_EQ(ra->status, rb->status) << prompt;
     }
+
+    plain.stop();
+    plain_thread.join();
+    epoll.stop();
+    serving.join();
+}
+
+// ======================= streaming responses =======================
+
+TEST(EpollStreaming, SendsAChunkedResponseThatIsComplete) {
+    Fixture f;
+    RawClient c(f.port());
+    c.send(get_request("/stream"));
+    Reply head = c.read_stream_head();
+    ASSERT_TRUE(head.ok);
+    EXPECT_EQ(head.status, 200);
+    EXPECT_EQ(head.headers["transfer-encoding"], "chunked");
+    EXPECT_EQ(head.headers.count("content-length"), 0u);
+    EXPECT_EQ(head.headers["content-type"], "text/plain");
+    EXPECT_EQ(head.headers["connection"], "keep-alive");
+    std::string body;
+    std::vector<std::string> pieces;
+    ASSERT_TRUE(c.read_stream_body(body, &pieces));
+    EXPECT_EQ(body, "piece 0\npiece 1\npiece 2\npiece 3\npiece 4\n");
+    EXPECT_EQ(pieces.size(), 5u);
+}
+
+TEST(EpollStreaming, PiecesArriveWhileTheHandlerIsStillRunning) {
+    Fixture f;
+    f.pieces = 5;
+    f.piece_delay_ms = 150;
+    RawClient c(f.port());
+    const auto begin = std::chrono::steady_clock::now();
+    c.send(get_request("/stream"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string first;
+    ASSERT_EQ(c.next_chunk(first), RawClient::Chunk::Data);
+    const auto first_at = std::chrono::steady_clock::now() - begin;
+    EXPECT_EQ(first, "piece 0\n");
+    EXPECT_LT(first_at, 400ms);  // long before the last piece (about 750 ms)
+    std::string rest;
+    ASSERT_TRUE(c.read_stream_body(rest));
+    EXPECT_GT(std::chrono::steady_clock::now() - begin, 600ms);
+}
+
+TEST(EpollStreaming, TheConnectionIsReusableAfterAStream) {
+    Fixture f;
+    RawClient c(f.port());
+    for (int round = 0; round < 3; ++round) {
+        c.send(get_request("/stream"));
+        ASSERT_TRUE(c.read_stream_head().ok);
+        std::string body;
+        ASSERT_TRUE(c.read_stream_body(body));
+        c.send(get_request("/health"));
+        Reply r = c.read_reply();
+        ASSERT_TRUE(r.ok) << round;
+        EXPECT_EQ(r.body, "{\"status\":\"ok\"}");
+    }
+}
+
+TEST(EpollStreaming, ARequestPipelinedBehindAStreamIsAnsweredAfterIt) {
+    Fixture f;
+    f.piece_delay_ms = 30;
+    RawClient c(f.port());
+    c.send(get_request("/stream") + get_request("/health"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string body;
+    ASSERT_TRUE(c.read_stream_body(body));
+    EXPECT_EQ(body, "piece 0\npiece 1\npiece 2\npiece 3\npiece 4\n");
+    Reply r = c.read_reply();
+    EXPECT_EQ(r.body, "{\"status\":\"ok\"}");
+}
+
+TEST(EpollStreaming, ConnectionCloseEndsTheConnectionAfterTheStream) {
+    Fixture f;
+    RawClient c(f.port());
+    c.send(get_request("/stream", "Connection: close\r\n"));
+    Reply head = c.read_stream_head();
+    EXPECT_EQ(head.headers["connection"], "close");
+    std::string body;
+    ASSERT_TRUE(c.read_stream_body(body));
+    EXPECT_TRUE(c.wait_closed(2000ms));
+}
+
+TEST(EpollStreaming, Http10ClientsGetTheBodyUnframedAndTheConnectionCloses) {
+    Fixture f;
+    RawClient c(f.port());
+    c.send("GET /stream HTTP/1.0\r\n\r\n");
+    Reply head = c.read_stream_head();
+    ASSERT_TRUE(head.ok);
+    EXPECT_EQ(head.status, 200);
+    EXPECT_EQ(head.headers.count("transfer-encoding"), 0u);
+    EXPECT_EQ(head.headers["connection"], "close");
+    EXPECT_EQ(c.read_until_close(), "piece 0\npiece 1\npiece 2\npiece 3\npiece 4\n");
+}
+
+TEST(EpollStreaming, AStreamWithNoPiecesIsAnEmptyButValidResponse) {
+    Fixture f;
+    f.pieces = 0;
+    RawClient c(f.port());
+    c.send(get_request("/stream"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string body;
+    ASSERT_TRUE(c.read_stream_body(body));
+    EXPECT_EQ(body, "");
+    c.send(get_request("/health"));
+    EXPECT_EQ(c.read_reply().status, 200);
+}
+
+TEST(EpollStreaming, AHandlerThatThrowsMidStreamEndsTheResponseCleanly) {
+    Fixture f;
+    RawClient c(f.port());
+    c.send(get_request("/stream-throws"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string body;
+    ASSERT_TRUE(c.read_stream_body(body));
+    EXPECT_EQ(body, "before the failure\n");
+    c.send(get_request("/health"));
+    EXPECT_EQ(c.read_reply().status, 200);
+}
+
+TEST(EpollStreaming, ADisconnectingClientStopsTheProducerAndFreesTheWorker) {
+    EpollServerOptions o = Fixture::defaults();
+    o.worker_threads = 1;  // if the worker stayed stuck, nothing else could ever be served
+    Fixture f(o);
+    {
+        RawClient c(f.port());
+        c.send(get_request("/stream-forever"));
+        ASSERT_TRUE(c.read_stream_head().ok);
+        std::string piece;
+        ASSERT_EQ(c.next_chunk(piece), RawClient::Chunk::Data);
+    }  // the client leaves
+    EXPECT_TRUE(wait_until([&] { return f.aborted.load() == 1; }, 3000ms));
+    EXPECT_TRUE(wait_until([&] { return f.server->connection_count() == 0; }));
+    RawClient again(f.port());
+    again.send(get_request("/health"));
+    EXPECT_EQ(again.read_reply().status, 200);  // the only worker is free again
+}
+
+TEST(EpollStreaming, AClientThatResetsTheConnectionAlsoStopsTheProducer) {
+    Fixture f;
+    {
+        RawClient c(f.port());
+        c.send(get_request("/stream-forever"));
+        ASSERT_TRUE(c.read_stream_head().ok);
+        linger lg{1, 0};
+        ::setsockopt(c.fd(), SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+    }
+    EXPECT_TRUE(wait_until([&] { return f.aborted.load() == 1; }, 3000ms));
+}
+
+TEST(EpollStreaming, ASlowReaderMakesTheProducerWaitInsteadOfFillingMemory) {
+    EpollServerOptions o = Fixture::defaults();
+    o.stream_buffer_bytes = 64 * 1024;
+    Fixture f(o);
+    RawClient c(f.port());
+    c.send(get_request("/stream-big"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string first;
+    ASSERT_EQ(c.next_chunk(first), RawClient::Chunk::Data);
+
+    std::this_thread::sleep_for(500ms);  // we read nothing more; the producer wants to send 25 MB
+    EXPECT_LT(f.produced.load(), 400);   // it was held back (socket buffers are far smaller than 25 MB)
+    EXPECT_EQ(f.aborted.load(), 0);
+
+    // Now read everything, slowly, and check nothing was lost or reordered.
+    std::vector<std::string> pieces;
+    pieces.push_back(first);
+    std::string rest;
+    std::string data;
+    int n = 0;
+    while (true) {
+        const RawClient::Chunk r = c.next_chunk(data);
+        ASSERT_NE(r, RawClient::Chunk::Error);
+        if (r == RawClient::Chunk::End) break;
+        pieces.push_back(data);
+        if (++n % 50 == 0) std::this_thread::sleep_for(5ms);
+    }
+    std::size_t total = 0;
+    for (const auto& p : pieces) total += p.size();
+    EXPECT_EQ(total, 400u * 64 * 1024);
+    // piece numbers are consecutive, whatever the chunk boundaries
+    std::string all;
+    for (const auto& p : pieces) all += p;
+    for (int i = 0; i < 400; i += 37) {
+        const std::string expected = (std::to_string(1000000 + i) + "|").substr(0, 8);
+        ASSERT_EQ(all.substr(static_cast<std::size_t>(i) * 64 * 1024, 8), expected) << i;
+    }
+    EXPECT_EQ(f.aborted.load(), 0);
+}
+
+TEST(EpollStreaming, AClientThatNeverReadsIsDroppedAndTheProducerIsReleased) {
+    EpollServerOptions o = Fixture::defaults();
+    o.idle_timeout = 400ms;
+    o.stream_buffer_bytes = 64 * 1024;
+    Fixture f(o);
+    RawClient c(f.port());
+    c.send(get_request("/stream-big"));  // and then never read
+    EXPECT_TRUE(wait_until([&] { return f.aborted.load() == 1; }, 6000ms));
+    EXPECT_TRUE(wait_until([&] { return f.server->connection_count() == 0; }));
+}
+
+TEST(EpollStreaming, AStreamIsNotCutOffWhileItWaitsForTheNextPiece) {
+    EpollServerOptions o = Fixture::defaults();
+    o.idle_timeout = 300ms;  // shorter than the pause between pieces
+    Fixture f(o);
+    f.pieces = 3;
+    f.piece_delay_ms = 600;  // a slow model: a long silence between pieces
+    RawClient c(f.port());
+    c.send(get_request("/stream"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string body;
+    ASSERT_TRUE(c.read_stream_body(body));
+    EXPECT_EQ(body, "piece 0\npiece 1\npiece 2\n");
+}
+
+TEST(EpollStreaming, StopLetsARunningStreamFinishThenCloses) {
+    Fixture f;
+    f.pieces = 6;
+    f.piece_delay_ms = 100;
+    RawClient c(f.port());
+    c.send(get_request("/stream"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::string first;
+    ASSERT_EQ(c.next_chunk(first), RawClient::Chunk::Data);
+    f.server->stop();  // mid-stream
+
+    std::string rest;
+    ASSERT_TRUE(c.read_stream_body(rest));
+    EXPECT_EQ(first + rest, "piece 0\npiece 1\npiece 2\npiece 3\npiece 4\npiece 5\n");
+    EXPECT_TRUE(c.wait_closed(2000ms));  // closed after the stream, because of the shutdown
+    EXPECT_TRUE(wait_until([&] { return f.run_returned.load(); }));
+    EXPECT_TRUE(f.run_result.load());
+    EXPECT_EQ(f.aborted.load(), 0);
+}
+
+TEST(EpollStreaming, StopDoesNotHangOnAStreamWhoseClientStoppedReading) {
+    EpollServerOptions o = Fixture::defaults();
+    o.idle_timeout = 400ms;
+    o.stream_buffer_bytes = 64 * 1024;
+    Fixture f(o);
+    RawClient c(f.port());
+    c.send(get_request("/stream-big"));
+    ASSERT_TRUE(c.read_stream_head().ok);
+    std::this_thread::sleep_for(200ms);
+    f.server->stop();
+    EXPECT_TRUE(wait_until([&] { return f.run_returned.load(); }, 5000ms));
+    EXPECT_EQ(f.aborted.load(), 1);
+}
+
+TEST(EpollStreaming, ManyStreamsAtOnceAllArriveIntact) {
+    EpollServerOptions o = Fixture::defaults();
+    o.worker_threads = 40;
+    Fixture f(o);
+    f.pieces = 20;
+    f.piece_delay_ms = 5;
+    constexpr int kClients = 30;
+    std::atomic<int> good{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kClients; ++t) {
+        threads.emplace_back([&] {
+            RawClient c(f.port());
+            c.send(get_request("/stream"));
+            if (!c.read_stream_head().ok) return;
+            std::string body;
+            std::string expected;
+            for (int i = 0; i < 20; ++i) expected += "piece " + std::to_string(i) + "\n";
+            if (c.read_stream_body(body) && body == expected) ++good;
+        });
+    }
+    for (auto& th : threads) th.join();
+    EXPECT_EQ(good.load(), kClients);
+    EXPECT_TRUE(wait_until([&] { return f.server->connection_count() <= kClients; }));
+}
+
+TEST(EpollStreaming, StreamsQueueForWorkersLikeAnyOtherRequest) {
+    EpollServerOptions o = Fixture::defaults();
+    o.worker_threads = 1;
+    Fixture f(o);
+    f.pieces = 3;
+    f.piece_delay_ms = 100;
+    RawClient a(f.port());
+    RawClient b(f.port());
+    a.send(get_request("/stream"));
+    std::this_thread::sleep_for(50ms);
+    b.send(get_request("/stream"));  // has to wait for the only worker
+    for (RawClient* c : {&a, &b}) {
+        ASSERT_TRUE(c->read_stream_head().ok);
+        std::string body;
+        ASSERT_TRUE(c->read_stream_body(body));
+        EXPECT_EQ(body, "piece 0\npiece 1\npiece 2\n");
+    }
+}
+
+TEST(EpollStreaming, HeadRequestsToAStreamRouteGetNoBody) {
+    Fixture f;
+    f.router.add("HEAD", "/streamhead", [&f](const HttpRequest&) {
+        HttpResponse response;
+        response.stream = [&f](StreamWriter& w) { ++f.produced; w.write("never sent"); };
+        return response;
+    });
+    RawClient c(f.port());
+    c.send("HEAD /streamhead HTTP/1.1\r\nHost: t\r\n\r\n");
+    ASSERT_TRUE(c.read_stream_head().ok);
+    c.send(get_request("/health"));
+    Reply r = c.read_reply();
+    EXPECT_EQ(r.status, 200);
+    EXPECT_EQ(f.produced.load(), 0);
+}
+
+// ---- the whole gateway, streaming over epoll ----
+
+TEST(EpollGateway, StreamsAChatAnswerAsServerSentEvents) {
+    App app(gateway_config());
+    EpollServer server(app.router(), Fixture::defaults());
+    ASSERT_TRUE(server.bind("127.0.0.1", 0));
+    std::thread serving([&] { server.run(); });
+
+    RawClient c(server.port());
+    const std::string body = json{{"model", "m"}, {"stream", true},
+                                  {"messages", {{{"role", "user"}, {"content", "hello"}}}}}.dump();
+    c.send(post_request("/v1/chat", body, std::string("Authorization: Bearer ") + kKey + "\r\n"));
+    Reply head = c.read_stream_head();
+    ASSERT_TRUE(head.ok);
+    EXPECT_EQ(head.status, 200);
+    EXPECT_EQ(head.headers["content-type"], "text/event-stream");
+    EXPECT_EQ(head.headers["transfer-encoding"], "chunked");
+    EXPECT_FALSE(head.headers["x-request-id"].empty());
+    std::string text;
+    ASSERT_TRUE(c.read_stream_body(text));
+    EXPECT_EQ(text.rfind(": stream\n\n", 0), 0u);
+    EXPECT_NE(text.find("event: delta\ndata: {\"content\":\"This \"}"), std::string::npos) << text;
+    EXPECT_NE(text.find("event: done\ndata: "), std::string::npos);
+    EXPECT_NE(text.find("\"provider\":\"mock\""), std::string::npos);
+
+    // The connection stays usable, and the usage endpoint saw the tokens.
+    c.send(get_request("/v1/usage", std::string("Authorization: Bearer ") + kKey + "\r\n"));
+    Reply usage = c.read_reply();
+    EXPECT_EQ(usage.status, 200);
+    EXPECT_GT(json::parse(usage.body)["used_today"].get<long long>(), 0);
+
+    server.stop();
+    serving.join();
+}
+
+TEST(EpollGateway, ErrorsBeforeTheStreamHaveRealStatuses) {
+    App app(gateway_config());
+    EpollServer server(app.router(), Fixture::defaults());
+    ASSERT_TRUE(server.bind("127.0.0.1", 0));
+    std::thread serving([&] { server.run(); });
+    RawClient c(server.port());
+    const std::string body = R"({"model":"m","stream":true,"messages":[{"role":"user","content":"x"}]})";
+    c.send(post_request("/v1/chat", body));  // no key
+    EXPECT_EQ(c.read_reply().status, 401);
+    c.send(post_request("/v1/chat", R"({"stream":true})", std::string("Authorization: Bearer ") + kKey + "\r\n"));
+    EXPECT_EQ(c.read_reply().status, 400);
+    server.stop();
+    serving.join();
+}
+
+TEST(EpollGateway, GivesTheSameStreamAsTheOtherServerEngine) {
+    App app(gateway_config());
+    EpollServer epoll(app.router(), Fixture::defaults());
+    ASSERT_TRUE(epoll.bind("127.0.0.1", 0));
+    std::thread serving([&] { epoll.run(); });
+    HttplibServer plain(app.router(), 1 << 20);
+    ASSERT_TRUE(plain.bind("127.0.0.1", 0));
+    std::thread plain_thread([&] { plain.run(); });
+
+    auto fetch = [&](int port, const std::string& prompt) {
+        httplib::Client client("127.0.0.1", port);
+        httplib::Request req;
+        req.method = "POST";
+        req.path = "/v1/chat";
+        req.set_header("Authorization", std::string("Bearer ") + kKey);
+        req.set_header("Content-Type", "application/json");
+        req.body = json{{"model", "m"}, {"stream", true},
+                        {"messages", {{{"role", "user"}, {"content", prompt}}}}}.dump();
+        std::string received;
+        req.content_receiver = [&](const char* d, size_t n, uint64_t, uint64_t) {
+            received.append(d, n);
+            return true;
+        };
+        auto result = client.send(req);
+        EXPECT_TRUE(result);
+        return received;
+    };
+    // Different prompts: the second engine must not just replay the first engine's cache entry.
+    const std::string a = fetch(epoll.port(), "first prompt");
+    const std::string b = fetch(plain.port(), "second prompt");
+    auto strip_request_specific = [](std::string text) {
+        const std::size_t i = text.find("\"usage\"");
+        return i == std::string::npos ? text : text.substr(0, i);
+    };
+    EXPECT_EQ(strip_request_specific(a), strip_request_specific(b));
+    EXPECT_NE(a.find("event: done"), std::string::npos);
+    EXPECT_NE(b.find("event: done"), std::string::npos);
 
     plain.stop();
     plain_thread.join();

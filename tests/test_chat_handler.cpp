@@ -160,15 +160,6 @@ TEST(ChatHandler, InvalidBodiesGive400) {
     EXPECT_EQ(env.provider.calls(), 0);
 }
 
-TEST(ChatHandler, StreamingIsRejectedForNow) {
-    Env env;
-    HttpResponse r = env.send(
-        R"({"model":"m","messages":[{"role":"user","content":"x"}],"stream":true})");
-    EXPECT_EQ(r.status, 400);
-    EXPECT_NE(json::parse(r.body)["error"]["message"].get<std::string>().find("streaming"),
-              std::string::npos);
-}
-
 TEST(ChatHandler, ErrorMessageNamesTheBadField) {
     Env env;
     HttpResponse r = env.send(R"({"model":"m","messages":[{"role":"robot","content":"x"}]})");
