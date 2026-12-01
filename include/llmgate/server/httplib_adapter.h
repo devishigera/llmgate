@@ -40,6 +40,30 @@ inline void install_router(httplib::Server& server, const Router& router,
                 res.set_header(header.first, header.second);
             }
         }
+
+        if (response.stream) {
+            // httplib calls this once the status and headers are out. We run the producer in
+            // one go (it writes as it likes), then say we are done.
+            StreamProducer producer = response.stream;
+            res.set_chunked_content_provider(content_type, [producer](std::size_t, httplib::DataSink& sink) {
+                struct SinkWriter : StreamWriter {
+                    explicit SinkWriter(httplib::DataSink& s) : sink(s) {}
+                    bool write(const std::string& data) override {
+                        if (data.empty()) return true;
+                        return sink.write(data.data(), data.size());  // false: the client is gone
+                    }
+                    httplib::DataSink& sink;
+                } writer(sink);
+                try {
+                    producer(writer);
+                } catch (...) {
+                    // A producer must not throw; if it does, the stream simply ends.
+                }
+                sink.done();
+                return true;
+            });
+            return;
+        }
         res.set_content(response.body, content_type);
     };
 

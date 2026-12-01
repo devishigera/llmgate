@@ -21,6 +21,8 @@ namespace llmgate {
 //   llmgate_breaker_state{provider}               0 closed, 1 open, 2 half-open
 //   llmgate_failovers_total                       times a request moved to the next provider
 //   llmgate_tokens_total{team}                    tokens used by each team (not counting cache hits)
+//   llmgate_streams_total{outcome}                streaming requests: complete, cancelled (client left) or error
+//   llmgate_stream_first_token_seconds            time from request start to the first piece of text
 //   llmgate_budget_wal_errors                     failed budget-log writes (only when the log is enabled)
 //
 // Labels come only from the configuration (team and provider names), never from
@@ -45,6 +47,9 @@ public:
     void failover() { failovers_.inc(); }
     void provider_call(const std::string& provider, double seconds, bool ok);
     void tokens(const std::string& team, long long count);
+    // A streaming request ended. outcome is "complete", "cancelled" or "error".
+    void stream_finished(const std::string& outcome);
+    void first_token(double seconds) { first_token_.observe(seconds); }
     void set_breaker_state(const std::string& provider, BreakerState state);
     // Failed writes to the budget log since start. Above zero = budgets might not survive a crash.
     void set_wal_errors(long long count);
@@ -61,6 +66,7 @@ private:
     Counter& rate_limited_;
     Counter& budget_rejected_;
     Counter& failovers_;
+    Histogram& first_token_;
 };
 
 }  // namespace llmgate
