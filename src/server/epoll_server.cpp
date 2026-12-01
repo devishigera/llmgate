@@ -16,6 +16,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -27,10 +28,31 @@ constexpr std::uint64_t kWakeId = 1;
 using Steady = std::chrono::steady_clock;
 }  // namespace
 
+// Shared by the event loop and the worker that runs a streaming handler.
+struct EpollServer::StreamState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::size_t pending = 0;  // bytes queued for the client and not yet written to its socket
+    bool closed = false;      // the connection is gone: the producer must stop
+};
+
+namespace {
+template <typename StatePtr>
+void mark_closed(const StatePtr& state) {
+    if (!state) return;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->closed = true;
+    }
+    state->cv.notify_all();
+}
+}  // namespace
+
 struct EpollServer::Conn {
     enum class State {
         Reading,     // waiting for (more of) a request
         Processing,  // a worker is running the handler; we are not listening
+        Streaming,   // the handler is producing a streamed response; its pieces arrive over time
         Writing,     // sending the response
         Lingering,   // response sent, closing: waiting for the client to read it
     };
@@ -47,6 +69,8 @@ struct EpollServer::Conn {
     bool linger_when_closing = false;
     bool head_request = false;
     bool sent_continue = false;
+    std::shared_ptr<StreamState> stream;  // set while State::Streaming
+    bool stream_ended = false;            // the handler has finished; `out` holds the last bytes
 
     Steady::time_point last_activity;
     Steady::time_point request_started;
@@ -139,6 +163,73 @@ void EpollServer::submit(Job job) {
     jobs_cv_.notify_one();
 }
 
+void EpollServer::post(Completion completion) {
+    {
+        std::lock_guard<std::mutex> lock(done_mutex_);
+        done_.push_back(std::move(completion));
+    }
+    const std::uint64_t one = 1;
+    if (::write(wake_fd_, &one, sizeof(one)) < 0) { /* the loop is already awake */ }
+}
+
+namespace {
+// What a streaming handler writes to. write() queues the bytes for the event loop and
+// returns false once the connection is gone. It blocks while the client is behind.
+template <typename PostFn, typename StatePtr>
+class QueueWriter : public StreamWriter {
+public:
+    QueueWriter(PostFn post, StatePtr state, bool chunked, std::size_t high_water)
+        : post_(std::move(post)), state_(std::move(state)), chunked_(chunked), high_water_(high_water) {}
+
+    bool write(const std::string& data) override {
+        if (data.empty()) return true;
+        std::string framed = chunked_ ? encode_chunk(data) : data;
+        {
+            std::unique_lock<std::mutex> lock(state_->mutex);
+            state_->cv.wait(lock, [&] { return state_->closed || state_->pending < high_water_; });
+            if (state_->closed) return false;
+            state_->pending += framed.size();
+        }
+        post_(std::move(framed));
+        return true;
+    }
+
+private:
+    PostFn post_;
+    StatePtr state_;
+    bool chunked_;
+    std::size_t high_water_;
+};
+}  // namespace
+
+void EpollServer::run_stream(const Job& job, HttpResponse& response) {
+    const bool chunked = job.http11;  // HTTP/1.0 has no chunked encoding: the body then ends when we close
+    const bool keep_at_start = job.keep_alive && chunked && !draining_.load();
+    auto state = std::make_shared<StreamState>();
+
+    std::string head = serialize_stream_head(response, keep_at_start, chunked);
+    state->pending = head.size();
+    post(Completion{job.conn_id, std::move(head), keep_at_start, Completion::Kind::StreamHead, state});
+
+    const std::uint64_t id = job.conn_id;
+    auto send_chunk = [this, id, state](std::string bytes) {
+        post(Completion{id, std::move(bytes), true, Completion::Kind::StreamChunk, state});
+    };
+    if (job.request.method != "HEAD") {
+        QueueWriter<decltype(send_chunk), std::shared_ptr<StreamState>> writer(
+            send_chunk, state, chunked, options_.stream_buffer_bytes);
+        try {
+            response.stream(writer);
+        } catch (...) {
+            // A producer must not throw; if it does, the stream simply ends here.
+        }
+    }
+
+    const bool keep_at_end = job.keep_alive && chunked && !draining_.load();
+    post(Completion{id, chunked && job.request.method != "HEAD" ? std::string(kFinalChunk) : std::string(),
+                    keep_at_end, Completion::Kind::StreamEnd, state});
+}
+
 void EpollServer::worker_loop() {
     while (true) {
         Job job;
@@ -156,15 +247,13 @@ void EpollServer::worker_loop() {
         } catch (...) {
             response = error_response(500, "internal_error", "internal error");
         }
-        const bool keep_alive = job.keep_alive && !draining_.load();
-        Completion done{job.conn_id, serialize_response(response, keep_alive, job.request.method == "HEAD"),
-                        keep_alive};
-        {
-            std::lock_guard<std::mutex> lock(done_mutex_);
-            done_.push_back(std::move(done));
+        if (response.stream) {
+            run_stream(job, response);
+            continue;
         }
-        const std::uint64_t one = 1;
-        if (::write(wake_fd_, &one, sizeof(one)) < 0) { /* the loop is already awake */ }
+        const bool keep_alive = job.keep_alive && !draining_.load();
+        post(Completion{job.conn_id, serialize_response(response, keep_alive, job.request.method == "HEAD"),
+                        keep_alive, Completion::Kind::Whole, nullptr});
     }
 }
 
@@ -183,6 +272,7 @@ void EpollServer::close_conn(std::uint64_t id) {
     if (it == conns_.end()) return;
     ::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, it->second->fd, nullptr);
     ::close(it->second->fd);
+    mark_closed(it->second->stream);  // a streaming handler learns on its next write()
     conns_.erase(it);
     connection_count_ = conns_.size();
 }
@@ -302,7 +392,7 @@ void EpollServer::parse_buffered(Conn& conn) {
     conn.head_request = parsed.request.method == "HEAD";
     conn.state = Conn::State::Processing;
     set_events(conn, 0);  // not listening while the handler runs
-    submit(Job{conn.id, std::move(parsed.request), parsed.keep_alive && !draining_.load()});
+    submit(Job{conn.id, std::move(parsed.request), parsed.keep_alive && !draining_.load(), parsed.http11});
 }
 
 void EpollServer::start_error_response(Conn& conn, int status, const std::string& code,
@@ -310,6 +400,27 @@ void EpollServer::start_error_response(Conn& conn, int status, const std::string
     conn.in.clear();
     conn.linger_when_closing = true;  // the client may still be sending: let it read the error first
     start_write(conn, serialize_response(error_response(status, code, message), false), true);
+}
+
+void EpollServer::append_out(Conn& conn, const std::string& bytes) {
+    if (conn.out_pos >= conn.out.size()) {
+        conn.out.clear();
+        conn.out_pos = 0;
+        conn.last_activity = Steady::now();  // the client's clock for "not reading" starts now
+    } else if (conn.out_pos > 65536) {
+        conn.out.erase(0, conn.out_pos);
+        conn.out_pos = 0;
+    }
+    conn.out += bytes;
+}
+
+void EpollServer::release_stream_bytes(Conn& conn, std::size_t bytes) {
+    if (!conn.stream) return;
+    {
+        std::lock_guard<std::mutex> lock(conn.stream->mutex);
+        conn.stream->pending = conn.stream->pending > bytes ? conn.stream->pending - bytes : 0;
+    }
+    conn.stream->cv.notify_all();
 }
 
 void EpollServer::start_write(Conn& conn, std::string bytes, bool close_after) {
@@ -329,6 +440,7 @@ void EpollServer::try_write(Conn& conn) {
         if (n > 0) {
             conn.out_pos += static_cast<std::size_t>(n);
             conn.last_activity = Steady::now();
+            release_stream_bytes(conn, static_cast<std::size_t>(n));
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -339,16 +451,25 @@ void EpollServer::try_write(Conn& conn) {
         close_conn(id);  // the client is gone
         return;
     }
+    if (conn.state == Conn::State::Streaming && !conn.stream_ended) {
+        // Everything so far is on its way; wait for the handler's next piece.
+        conn.out.clear();
+        conn.out_pos = 0;
+        set_events(conn, 0);
+        return;
+    }
     finish_response(conn);
 }
 
 void EpollServer::on_writable(Conn& conn) {
-    if (conn.state == Conn::State::Writing) try_write(conn);
+    if (conn.state == Conn::State::Writing || conn.state == Conn::State::Streaming) try_write(conn);
 }
 
 void EpollServer::finish_response(Conn& conn) {
     std::string().swap(conn.out);
     conn.out_pos = 0;
+    conn.stream.reset();
+    conn.stream_ended = false;
 
     if (conn.close_after_write || draining_.load()) {
         if (conn.linger_when_closing) {
@@ -379,10 +500,42 @@ void EpollServer::process_completions() {
     }
     for (auto& done : finished) {
         auto it = conns_.find(done.conn_id);
-        if (it == conns_.end()) continue;  // the client left while the handler ran
+        if (it == conns_.end()) {
+            mark_closed(done.stream);  // the client left; tell a streaming handler (a no-op for the rest)
+            continue;
+        }
         Conn& conn = *it->second;
-        if (conn.state != Conn::State::Processing) continue;
-        start_write(conn, std::move(done.bytes), !done.keep_alive);
+        switch (done.kind) {
+            case Completion::Kind::Whole:
+                if (conn.state != Conn::State::Processing) break;
+                start_write(conn, std::move(done.bytes), !done.keep_alive);
+                break;
+            case Completion::Kind::StreamHead:
+                if (conn.state != Conn::State::Processing) {
+                    mark_closed(done.stream);
+                    break;
+                }
+                conn.state = Conn::State::Streaming;
+                conn.stream = done.stream;
+                conn.stream_ended = false;
+                conn.close_after_write = !done.keep_alive;
+                conn.out.clear();
+                conn.out_pos = 0;
+                conn.last_activity = Steady::now();
+                append_out(conn, done.bytes);
+                try_write(conn);
+                break;
+            case Completion::Kind::StreamChunk:
+            case Completion::Kind::StreamEnd:
+                if (conn.state != Conn::State::Streaming || conn.stream != done.stream) break;
+                if (done.kind == Completion::Kind::StreamEnd) {
+                    conn.stream_ended = true;
+                    conn.close_after_write = !done.keep_alive;
+                }
+                append_out(conn, done.bytes);
+                try_write(conn);
+                break;
+        }
     }
 }
 
@@ -408,6 +561,13 @@ void EpollServer::sweep_timeouts() {
                 break;
             case Conn::State::Processing:
                 break;  // the provider timeouts bound this
+            case Conn::State::Streaming:
+                // Waiting for the handler's next piece is fine (the provider timeout bounds it);
+                // a client that is not reading what we already queued for it is not.
+                if (c.out_pos < c.out.size() && now - c.last_activity > options_.idle_timeout) {
+                    to_close.push_back(c.id);
+                }
+                break;
         }
     }
     for (auto id : to_close) close_conn(id);
@@ -508,6 +668,9 @@ bool EpollServer::run() {
         }
         if (draining_.load() && conns_.empty()) break;
     }
+
+    // A streaming handler may be waiting for a slow client: tell them all the connections are going.
+    for (auto& entry : conns_) mark_closed(entry.second->stream);
 
     // Stop the workers: they finish whatever handler is running, then exit.
     {
