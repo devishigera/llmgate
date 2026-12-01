@@ -750,11 +750,11 @@ Rule for every phase: **finish with something that runs, is tested, and is pushe
 
 ### Phase 3: Production-Grade Server (Week 4)
 **Environment:** `epoll` is Linux-only, so the epoll server, its benchmarks and the WAL crash-recovery test are compiled and run in Ubuntu. You can edit on macOS, but the macOS build skips this code (see 7.1).
-- [ ] Event-driven **epoll** server + worker pool.
-- [ ] Benchmark threaded vs epoll; document results and trade-offs.
-- [ ] SSE streaming.
-- [ ] Graceful shutdown on SIGTERM.
-- [ ] Write-ahead log + snapshot + crash recovery test.
+- [x] Event-driven **epoll** server + worker pool.
+- [x] Benchmark threaded vs epoll; document results and trade-offs.
+- [x] SSE streaming.
+- [x] Graceful shutdown on SIGTERM.
+- [x] Write-ahead log + snapshot + crash recovery test.
 
 ### Phase 4: Containers + CI (Week 5)
 - [ ] Multi-stage **Dockerfile**: build stage compiles; final stage is minimal, runs as **non-root**.
