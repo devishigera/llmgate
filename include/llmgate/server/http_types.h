@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 
@@ -18,10 +19,30 @@ struct HttpRequest {
     std::string header(const std::string& name) const;
 };
 
+// Where a streamed body goes. The server implements it; a handler only calls write().
+//   write() returns false once the client is gone (or the server is shutting the
+//   connection down). The producer must then stop at once.
+// It may block: a client that reads slowly makes write() wait, so a stream can
+// never pile up unbounded data in memory.
+class StreamWriter {
+public:
+    virtual ~StreamWriter() = default;
+    virtual bool write(const std::string& data) = 0;
+};
+
+// Produces a streamed body by calling writer.write() any number of times.
+// It runs on a server worker thread, after the status and headers were sent, and
+// must not throw (the server ends the response if it does).
+using StreamProducer = std::function<void(StreamWriter&)>;
+
 struct HttpResponse {
     int status = 200;
     std::string body;
     std::map<std::string, std::string> headers;
+
+    // If set, `body` is ignored: the status and headers go out first, then the
+    // producer sends the body piece by piece (used for Server-Sent Events).
+    StreamProducer stream;
 };
 
 std::string to_lower(const std::string& text);

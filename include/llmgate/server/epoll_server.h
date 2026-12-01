@@ -41,6 +41,9 @@ struct EpollServerOptions {
     // before the connection is dropped.
     std::chrono::milliseconds linger_timeout{1000};
     int backlog = 1024;
+    // A streaming handler that writes faster than its client reads is made to wait once
+    // this many bytes are queued for that client (so memory use stays bounded).
+    std::size_t stream_buffer_bytes = 256 * 1024;
 };
 
 // How it works (read this first):
@@ -60,6 +63,13 @@ struct EpollServerOptions {
 //
 // A connection handles one request at a time: while a handler runs we stop
 // listening to that connection, so pipelined requests wait in its buffer.
+//
+// Streaming responses (Server-Sent Events): the worker that runs the handler stays with
+// the request for as long as the stream lasts and sends each piece to the event loop
+// through the same completion queue. A client that reads slowly makes the worker wait
+// (stream_buffer_bytes); a client that disconnects makes the worker's next write() fail,
+// which lets the handler stop. A stream therefore occupies one worker for its whole life:
+// size worker_threads for the number of answers being written at the same time.
 class EpollServer : public HttpServer {
 public:
     EpollServer(const Router& router, EpollServerOptions options);
@@ -80,15 +90,20 @@ public:
 
 private:
     struct Conn;
+    struct StreamState;  // shared between the event loop and the worker running a streaming handler
     struct Job {
         std::uint64_t conn_id;
         HttpRequest request;
         bool keep_alive;
+        bool http11;
     };
     struct Completion {
+        enum class Kind { Whole, StreamHead, StreamChunk, StreamEnd };
         std::uint64_t conn_id;
         std::string bytes;
         bool keep_alive;
+        Kind kind = Kind::Whole;
+        std::shared_ptr<StreamState> stream;
     };
 
     // event loop
@@ -106,10 +121,14 @@ private:
     void set_events(Conn& conn, std::uint32_t events);
     void close_conn(std::uint64_t id);
     void send_best_effort(Conn& conn, const std::string& bytes);
+    void append_out(Conn& conn, const std::string& bytes);
+    void release_stream_bytes(Conn& conn, std::size_t bytes);
 
     // workers
     void worker_loop();
     void submit(Job job);
+    void post(Completion completion);  // hand bytes to the event loop and wake it
+    void run_stream(const Job& job, HttpResponse& response);
 
     const Router& router_;
     EpollServerOptions options_;

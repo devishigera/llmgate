@@ -1,6 +1,8 @@
 #pragma once
 
 #include <chrono>
+#include <memory>
+#include <string>
 
 #include "llmgate/auth/key_store.h"
 #include "llmgate/budget/budget_tracker.h"
@@ -27,6 +29,22 @@ using ChatCache = LruCache<std::string, ChatResponse>;
 //                                             502 provider_unavailable (none could be tried)
 //                                             502 provider_error / 504 provider_timeout
 //
+// With "stream": true the same pipeline runs up to the cache, so errors before the
+// answer starts (401, 400, 429) are ordinary error responses. Then the answer is
+// sent as Server-Sent Events (content-type text/event-stream) while the provider
+// writes it:
+//
+//     : stream                                  (a comment, sent first so headers go out at once)
+//     event: delta  data: {"content":"Hel"}      (any number of these)
+//     event: done   data: {"model":...,"provider":...,"usage":{...},"cached":false}
+//   or
+//     event: error  data: {"error":{"code":"provider_error","message":"..."}}
+//
+// Once the 200 header is sent the status cannot change, so a provider failure,
+// even before the first word, arrives as an "error" event. A cache hit is replayed
+// as one "delta" and a "done" with cached:true. If the client disconnects, the
+// provider call is abandoned and the tokens produced so far are still counted.
+//
 // The handler only uses references, so whoever creates it (main, or a test)
 // owns the dependencies and must keep them alive as long as the handler.
 class ChatHandler {
@@ -40,14 +58,25 @@ public:
     HttpResponse handle(const HttpRequest& request);
 
 private:
+    struct StreamResult;  // what a streamed answer turned out to be (defined in the .cpp)
+
     // What the pipeline learned about a request, for the log line.
     struct RequestInfo {
+        std::shared_ptr<StreamResult> stream;  // set only for streaming requests
         std::string team;      // empty until the key is accepted
         bool cache_hit = false;
         std::string provider;  // who produced the answer (empty if nobody did)
     };
 
     HttpResponse handle_impl(const HttpRequest& request, RequestInfo& info);
+    // The two ways a streaming request is answered (see the comment on the class).
+    HttpResponse stream_cached(const ChatResponse& hit, RequestInfo& info);
+    HttpResponse stream_from_provider(const ChatRequest& chat, const KeyConfig& key,
+                                      const std::string& cache_key, RequestInfo& info);
+    // Metrics and the log line, once the outcome is known (for a stream: when it has ended).
+    void finish(const std::string& request_id, int status,
+                std::chrono::steady_clock::time_point started, TimePoint metrics_started,
+                const RequestInfo& info);
 
     const KeyStore& keys_;
     RateLimiter& limiter_;

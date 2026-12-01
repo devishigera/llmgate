@@ -18,7 +18,9 @@ GatewayMetrics::GatewayMetrics(Clock clock)
       budget_rejected_(registry_.counter("llmgate_budget_rejected_total",
                                          "Chat requests refused because the daily token budget is used up")),
       failovers_(registry_.counter("llmgate_failovers_total",
-                                   "Times a request moved on to the next provider after a failure")) {}
+                                   "Times a request moved on to the next provider after a failure")),
+      first_token_(registry_.histogram("llmgate_stream_first_token_seconds",
+                                       "Time from the start of a streaming request to its first piece of text")) {}
 
 double GatewayMetrics::seconds_between(TimePoint from, TimePoint to) {
     return std::chrono::duration<double>(to - from).count();
@@ -29,6 +31,12 @@ void GatewayMetrics::request_finished(int status, double seconds) {
                       label("status", std::to_string(status)))
         .inc();
     request_duration_.observe(seconds);
+}
+
+void GatewayMetrics::stream_finished(const std::string& outcome) {
+    registry_.counter("llmgate_streams_total", "Streaming chat requests by how they ended",
+                      label("outcome", outcome))
+        .inc();
 }
 
 void GatewayMetrics::provider_call(const std::string& provider, double seconds, bool ok) {

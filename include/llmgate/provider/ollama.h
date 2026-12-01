@@ -24,6 +24,11 @@ public:
 
     ChatResponse chat(const ChatRequest& request,
                       std::chrono::milliseconds timeout) override;
+    // Same call with "stream": true. Ollama answers with one JSON object per line as the
+    // model writes; each piece of text goes to on_delta at once. The timeout applies to
+    // every wait for the next piece, not to the whole answer.
+    ChatResponse chat_stream(const ChatRequest& request, std::chrono::milliseconds timeout,
+                             const DeltaSink& on_delta) override;
     std::string name() const override { return options_.name; }
 
 private:

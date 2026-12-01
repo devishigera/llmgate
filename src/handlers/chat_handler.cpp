@@ -22,6 +22,7 @@ constexpr int kMaxAllowedTokens = 8192;
 // What the client asked for, after validation.
 struct ParsedRequest {
     ChatRequest chat;
+    bool stream = false;
 };
 
 // Returns an empty string if the body is fine, otherwise a message that says
@@ -76,7 +77,8 @@ std::string parse_body(const std::string& body, ParsedRequest& out) {
 
     if (auto it = j.find("stream"); it != j.end()) {
         if (!it->is_boolean()) return "\"stream\" must be true or false";
-        if (it->get<bool>()) return "streaming is not supported yet; send \"stream\": false";
+        out.stream = it->get<bool>();
+        out.chat.stream = out.stream;
     }
     return "";
 }
@@ -101,6 +103,40 @@ long long estimate_request_tokens(const ChatRequest& chat) {
     return std::max(1LL, chars / 4);
 }
 
+// One Server-Sent Event. The data is one line of JSON: dump() escapes newlines.
+std::string sse_event(const char* event, const json& data) {
+    return std::string("event: ") + event + "\ndata: " + data.dump() + "\n\n";
+}
+
+json done_data(const ChatResponse& r, bool cached) {
+    return {
+        {"model", r.model},
+        {"provider", r.provider},
+        {"usage",
+         {{"prompt_tokens", r.usage.prompt_tokens},
+          {"completion_tokens", r.usage.completion_tokens},
+          {"total_tokens", r.usage.total()}}},
+        {"cached", cached},
+    };
+}
+
+json error_data(const std::string& code, const std::string& message) {
+    return {{"error", {{"code", code}, {"message", message}}}};
+}
+
+long long estimate_text_tokens(const std::string& text) {
+    return text.empty() ? 0 : std::max(1LL, static_cast<long long>(text.size()) / 4);
+}
+
+HttpResponse sse_response() {
+    HttpResponse r;
+    r.status = 200;
+    r.headers["content-type"] = "text/event-stream";
+    r.headers["cache-control"] = "no-cache";
+    r.headers["x-accel-buffering"] = "no";  // tell proxies such as nginx not to hold the stream back
+    return r;
+}
+
 HttpResponse success(const ChatResponse& r, bool cached) {
     json body = {
         {"model", r.model},
@@ -116,6 +152,16 @@ HttpResponse success(const ChatResponse& r, bool cached) {
 }
 
 }  // namespace
+
+// Filled in by the producer of a streamed answer; read by handle() when it has ended.
+struct ChatHandler::StreamResult {
+    std::string provider;
+    bool cache_hit = false;
+    std::string outcome = "complete";  // complete, cancelled or error
+    int status = 200;                  // what this request counts as: 200, 499 (client left), 502, 504
+    long long pieces = 0;
+    double first_token_seconds = -1;
+};
 
 ChatHandler::ChatHandler(const KeyStore& keys, RateLimiter& limiter, ChatCache& cache,
                          ProviderRouter& router, BudgetTracker* budget, GatewayMetrics* metrics,
@@ -138,9 +184,30 @@ HttpResponse ChatHandler::handle(const HttpRequest& request) {
     HttpResponse response = handle_impl(request, info);
     response.headers["x-request-id"] = request_id;
 
+    if (response.stream) {
+        // The answer is still to come: metrics and the log line wait until the stream has ended.
+        auto producer = std::move(response.stream);
+        response.stream = [this, producer, info, request_id, started, metrics_started](StreamWriter& writer) {
+            producer(writer);
+            RequestInfo done = info;
+            done.cache_hit = info.stream->cache_hit;
+            done.provider = info.stream->provider;
+            finish(request_id, info.stream->status, started, metrics_started, done);
+        };
+        return response;
+    }
+
+    finish(request_id, response.status, started, metrics_started, info);
+    return response;
+}
+
+void ChatHandler::finish(const std::string& request_id, int status,
+                         std::chrono::steady_clock::time_point started, TimePoint metrics_started,
+                         const RequestInfo& info) {
     if (metrics_ != nullptr) {
         metrics_->request_finished(
-            response.status, GatewayMetrics::seconds_between(metrics_started, metrics_->now()));
+            status, GatewayMetrics::seconds_between(metrics_started, metrics_->now()));
+        if (info.stream) metrics_->stream_finished(info.stream->outcome);
     }
 
     if (logger_ != nullptr) {
@@ -148,21 +215,28 @@ HttpResponse ChatHandler::handle(const HttpRequest& request) {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
                 .count();
         LogLevel level = LogLevel::Info;
-        if (response.status >= 500) level = LogLevel::Error;
-        else if (response.status >= 400) level = LogLevel::Warn;
+        if (status >= 500) level = LogLevel::Error;
+        else if (status >= 400) level = LogLevel::Warn;
 
         // Only ids, the team name, numbers and the provider name. Never the key, never the prompt.
         LogFields fields = LogFields::object();
         fields["request_id"] = request_id;
         fields["team"] = info.team.empty() ? LogFields(nullptr) : LogFields(info.team);
         fields["route"] = "/v1/chat";
-        fields["status"] = response.status;
+        fields["status"] = status;
         fields["latency_ms"] = std::round(ms * 1000.0) / 1000.0;
         fields["cache_hit"] = info.cache_hit;
         fields["provider"] = info.provider.empty() ? LogFields(nullptr) : LogFields(info.provider);
+        if (info.stream) {
+            fields["stream"] = true;
+            fields["outcome"] = info.stream->outcome;
+            fields["pieces"] = info.stream->pieces;
+            fields["first_token_ms"] = info.stream->first_token_seconds < 0
+                                           ? LogFields(nullptr)
+                                           : LogFields(std::round(info.stream->first_token_seconds * 1e6) / 1e3);
+        }
         logger_->log(level, "request", fields);
     }
-    return response;
 }
 
 HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& info) {
@@ -216,9 +290,12 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
         info.cache_hit = true;
         info.provider = hit->provider;
         if (metrics_ != nullptr) metrics_->cache_hit();
+        if (parsed.stream) return stream_cached(*hit, info);
         return success(*hit, /*cached=*/true);
     }
     if (metrics_ != nullptr) metrics_->cache_miss();
+
+    if (parsed.stream) return stream_from_provider(parsed.chat, *key, ckey, info);
 
     // 5. Providers. The router skips providers whose circuit breaker is open,
     //    retries transient failures and fails over to the next provider.
@@ -240,6 +317,101 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
     } catch (const std::exception&) {
         return error_response(502, "provider_error", "the model provider failed");
     }
+}
+
+HttpResponse ChatHandler::stream_cached(const ChatResponse& hit, RequestInfo& info) {
+    auto result = std::make_shared<StreamResult>();
+    result->cache_hit = true;
+    result->provider = hit.provider;
+    info.stream = result;
+
+    HttpResponse response = sse_response();
+    response.stream = [hit, result](StreamWriter& writer) {
+        bool open = writer.write(": stream\n\n");
+        if (open && !hit.content.empty()) {
+            open = writer.write(sse_event("delta", {{"content", hit.content}}));
+            result->pieces = 1;
+        }
+        if (open) open = writer.write(sse_event("done", done_data(hit, /*cached=*/true)));
+        if (!open) {
+            result->outcome = "cancelled";
+            result->status = 499;
+        }
+    };
+    return response;
+}
+
+HttpResponse ChatHandler::stream_from_provider(const ChatRequest& chat, const KeyConfig& key,
+                                               const std::string& ckey, RequestInfo& info) {
+    auto result = std::make_shared<StreamResult>();
+    info.stream = result;
+
+    // Copies of everything the producer needs: it runs later, on a worker thread.
+    const std::string team = key.team;
+    const std::string key_hash = key.key_sha256;
+    const auto begun_steady = std::chrono::steady_clock::now();
+
+    HttpResponse response = sse_response();
+    response.stream = [this, chat, team, key_hash, ckey, result, begun_steady](StreamWriter& writer) {
+        if (!writer.write(": stream\n\n")) {
+            result->outcome = "cancelled";
+            result->status = 499;
+            return;
+        }
+
+        std::string sent;  // all the text the client has received
+        auto sink = [&](const std::string& text) {
+            if (result->pieces == 0) {
+                result->first_token_seconds =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - begun_steady).count();
+                if (metrics_ != nullptr) metrics_->first_token(result->first_token_seconds);
+            }
+            ++result->pieces;
+            sent += text;
+            return writer.write(sse_event("delta", {{"content", text}}));
+        };
+
+        // Tokens the provider produced for a stream that did not finish: still real work, so still counted.
+        auto account_partial = [&] {
+            if (result->pieces == 0) return;
+            const long long tokens = estimate_request_tokens(chat) + estimate_text_tokens(sent);
+            if (budget_ != nullptr) budget_->record(key_hash, tokens);
+            if (metrics_ != nullptr) metrics_->tokens(team, tokens);
+        };
+        auto fail = [&](int status, const char* code, const char* message) {
+            result->outcome = "error";
+            result->status = status;
+            writer.write(sse_event("error", error_data(code, message)));
+        };
+
+        try {
+            ChatResponse answer = router_.chat_stream(chat, sink);
+            if (budget_ != nullptr) budget_->record(key_hash, answer.usage.total());
+            if (metrics_ != nullptr) metrics_->tokens(team, answer.usage.total());
+            cache_.put(ckey, answer);
+            result->provider = answer.provider;
+            if (!writer.write(sse_event("done", done_data(answer, /*cached=*/false)))) {
+                result->outcome = "cancelled";  // left at the very end: the answer was complete and is cached
+                result->status = 499;
+            }
+        } catch (const StreamCancelled&) {
+            account_partial();
+            result->outcome = "cancelled";
+            result->status = 499;
+        } catch (const StreamInterrupted& e) {
+            account_partial();
+            if (e.timeout()) fail(504, "provider_timeout", "the model provider stopped answering");
+            else fail(502, "provider_error", "the model provider failed during the answer");
+        } catch (const NoProviderAvailable&) {
+            fail(502, "provider_unavailable", "the model provider is temporarily unavailable");
+        } catch (const ProviderError& e) {
+            if (e.timeout()) fail(504, "provider_timeout", "the model provider took too long");
+            else fail(502, "provider_error", "the model provider failed");
+        } catch (const std::exception&) {
+            fail(502, "provider_error", "the model provider failed");
+        }
+    };
+    return response;
 }
 
 }  // namespace llmgate

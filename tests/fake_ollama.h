@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 // A tiny fake Ollama server for tests. It listens on a free local port and
 // answers POST /api/chat the way a test tells it to.
@@ -19,6 +20,13 @@ public:
         R"("done":true,"prompt_eval_count":11,"eval_count":7})";
     int delay_ms = 0;
 
+    // Streaming ("stream": true in the request). If stream_lines is not empty the answer is
+    // these lines (each sent with a trailing newline unless it is the last and
+    // stream_final_newline is false), one by one, with stream_delay_ms before each.
+    std::vector<std::string> stream_lines;
+    int stream_delay_ms = 0;
+    bool stream_final_newline = true;
+
     FakeOllama() {
         server_.Post("/api/chat", [this](const httplib::Request& req, httplib::Response& res) {
             {
@@ -28,6 +36,26 @@ public:
                 ++calls_;
             }
             if (delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+            if (status == 200 && !stream_lines.empty() && req.body.find("\"stream\":true") != std::string::npos) {
+                const auto lines = stream_lines;
+                res.set_chunked_content_provider(
+                    "application/x-ndjson", [this, lines](size_t, httplib::DataSink& sink) {
+                        for (size_t i = 0; i < lines.size(); ++i) {
+                            if (stream_delay_ms > 0) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(stream_delay_ms));
+                            }
+                            std::string line = lines[i];
+                            if (i + 1 < lines.size() || stream_final_newline) line += "\n";
+                            if (!sink.write(line.data(), line.size())) {
+                                ++client_left_;  // the gateway hung up on us
+                                return false;
+                            }
+                        }
+                        sink.done();
+                        return true;
+                    });
+                return;
+            }
             res.status = status;
             res.set_content(reply_body, "application/json");
         });
@@ -58,6 +86,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return calls_;
     }
+    // How many streamed answers were cut off because the client hung up.
+    int client_left() const { return client_left_.load(); }
 
 private:
     httplib::Server server_;
@@ -67,4 +97,5 @@ private:
     std::string last_body_;
     std::string last_content_type_;
     int calls_ = 0;
+    std::atomic<int> client_left_{0};
 };

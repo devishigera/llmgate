@@ -81,6 +81,7 @@ add_executable(llmgate_tests
   tests/test_wal.cpp
   tests/test_http_parser.cpp
   tests/test_epoll_server.cpp
+  tests/test_streaming.cpp
 )
 target_compile_definitions(llmgate_tests PRIVATE LLMGATE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(llmgate_tests PRIVATE llmgate_core httplib::httplib GTest::gtest_main Threads::Threads)

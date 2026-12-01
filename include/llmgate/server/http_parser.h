@@ -34,6 +34,7 @@ enum class ParseStatus {
 struct ParsedRequest {
     HttpRequest request;
     bool keep_alive = true;
+    bool http11 = true;  // false for HTTP/1.0 (which has no chunked responses)
     std::size_t consumed = 0;
 
     // Meaningful for Incomplete: the headers are in and the client is waiting for
@@ -56,5 +57,17 @@ const char* reason_phrase(int status);
 // content-length, as HEAD requires. CR/LF inside header values are removed so a
 // value can never inject extra headers.
 std::string serialize_response(const HttpResponse& response, bool keep_alive, bool head_only = false);
+
+// Streaming responses (no content-length; the body is sent piece by piece).
+//   chunked = true  (HTTP/1.1): "transfer-encoding: chunked"; every piece is framed by
+//                   encode_chunk() and the body ends with kFinalChunk.
+//   chunked = false (HTTP/1.0): the pieces are sent as they are and the end of the body
+//                   is the end of the connection, so keep_alive must be false.
+std::string serialize_stream_head(const HttpResponse& response, bool keep_alive, bool chunked);
+
+// "<hex length>\r\n<data>\r\n". Empty data gives "" (a zero-length chunk would end the body).
+std::string encode_chunk(const std::string& data);
+
+extern const char* const kFinalChunk;  // "0\r\n\r\n"
 
 }  // namespace llmgate

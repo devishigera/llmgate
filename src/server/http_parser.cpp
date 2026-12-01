@@ -1,5 +1,7 @@
 #include "llmgate/server/http_parser.h"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -174,6 +176,7 @@ ParseStatus parse_http_request(const std::string& buffer, const ParseLimits& lim
     std::string connection;
     auto conn = out.request.headers.find("connection");
     if (conn != out.request.headers.end()) connection = conn->second;
+    out.http11 = http11;
     out.keep_alive = http11 ? !has_token(connection, "close") : has_token(connection, "keep-alive");
 
     // 6. Is the body here yet?
@@ -251,6 +254,36 @@ std::string serialize_response(const HttpResponse& response, bool keep_alive, bo
     out += keep_alive ? "connection: keep-alive\r\n" : "connection: close\r\n";
     out += "\r\n";
     if (!head_only) out += response.body;
+    return out;
+}
+
+const char* const kFinalChunk = "0\r\n\r\n";
+
+std::string serialize_stream_head(const HttpResponse& response, bool keep_alive, bool chunked) {
+    std::string out;
+    out += "HTTP/1.1 " + std::to_string(response.status) + " " + reason_phrase(response.status) + "\r\n";
+    bool has_content_type = false;
+    for (const auto& header : response.headers) {
+        const std::string name = to_lower(without_line_breaks(header.first));
+        if (name == "content-length" || name == "connection" || name == "transfer-encoding") continue;
+        if (name == "content-type") has_content_type = true;
+        out += name + ": " + without_line_breaks(header.second) + "\r\n";
+    }
+    if (!has_content_type) out += "content-type: application/octet-stream\r\n";
+    if (chunked) out += "transfer-encoding: chunked\r\n";
+    out += (keep_alive && chunked) ? "connection: keep-alive\r\n" : "connection: close\r\n";
+    out += "\r\n";
+    return out;
+}
+
+std::string encode_chunk(const std::string& data) {
+    if (data.empty()) return std::string();
+    char size[24];
+    std::snprintf(size, sizeof(size), "%zx", data.size());
+    std::string out = size;
+    out += "\r\n";
+    out += data;
+    out += "\r\n";
     return out;
 }
 
