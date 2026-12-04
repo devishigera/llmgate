@@ -22,7 +22,8 @@ std::string error_text(const std::string& body) {
             auto it = j.find("error");
             if (it != j.end() && it->is_string()) return it->get<std::string>();
         }
-    } catch (const json::exception&) {
+    } catch (const json::exception&) {  // NOLINT(bugprone-empty-catch)
+        // Not JSON: there is simply no error text to show.
     }
     return "";
 }

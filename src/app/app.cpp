@@ -28,7 +28,7 @@ std::unique_ptr<Provider> make_provider(const ProviderConfig& p) {
 
 }  // namespace
 
-App::App(const Config& config, Clock clock, WallClock wall_clock, Sleeper sleeper,
+App::App(const Config& config, const Clock& clock, WallClock wall_clock, Sleeper sleeper,
          Logger* logger)
     : keys_(config.keys),
       limiter_(clock),
@@ -126,12 +126,13 @@ void App::shutdown() {
     if (!wal_) return;
     try {
         budget_.snapshot();  // also empties the log
-    } catch (const std::exception&) {
+    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
         // The log still holds the data; a failed final snapshot loses nothing.
     }
     try {
         budget_.flush();
-    } catch (const std::exception&) {
+    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+        // Nothing more can be done while shutting down.
     }
 }
 

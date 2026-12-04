@@ -56,7 +56,7 @@ inline void install_router(httplib::Server& server, const Router& router,
                 } writer(sink);
                 try {
                     producer(writer);
-                } catch (...) {
+                } catch (...) {  // NOLINT(bugprone-empty-catch)
                     // A producer must not throw; if it does, the stream simply ends.
                 }
                 sink.done();
