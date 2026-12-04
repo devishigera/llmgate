@@ -27,7 +27,7 @@ namespace llmgate {
 // exercise is exactly what runs in production.
 class App {
 public:
-    explicit App(const Config& config, Clock clock = real_clock(),
+    explicit App(const Config& config, const Clock& clock = real_clock(),
                  WallClock wall_clock = real_wall_clock(), Sleeper sleeper = real_sleeper(),
                  Logger* logger = nullptr);
 

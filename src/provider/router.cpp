@@ -74,16 +74,14 @@ ChatResponse ProviderRouter::dispatch(const Call& call) {
     std::mt19937_64 rng(next_seed());
 
     std::optional<ProviderError> last_error;
-    bool tried_any = false;
 
     for (Entry& entry : entries_) {
         if (!entry.breaker->allow_request()) continue;  // breaker open: skip, no call
 
-        if (tried_any) {  // we are moving on from a provider that failed
+        if (last_error) {  // we are moving on from a provider that failed
             ++failovers_;
             if (metrics_ != nullptr) metrics_->failover();
         }
-        tried_any = true;
 
         const TimePoint started = clock_();
         auto record_call = [&](bool ok) {
@@ -138,12 +136,13 @@ ChatResponse ProviderRouter::dispatch(const Call& call) {
         }
     }
 
-    if (last_error) throw *last_error;
+    if (last_error) throw ProviderError(*last_error);
     throw NoProviderAvailable();
 }
 
 std::vector<ProviderStatus> ProviderRouter::status() const {
     std::vector<ProviderStatus> out;
+    out.reserve(entries_.size());
     for (const Entry& e : entries_) {
         out.push_back({e.provider->name(), e.priority, e.breaker->state()});
     }
