@@ -1,0 +1,12 @@
+# Prometheus configuration for LLMGate.
+global:
+  scrape_interval: 5s       # how often /metrics is read
+  evaluation_interval: 5s   # how often rules are checked (rules are added in task 5.2)
+
+scrape_configs:
+  - job_name: llmgate
+    metrics_path: /metrics
+    static_configs:
+      # host.docker.internal = the computer that runs Docker. Change the port if the
+      # gateway listens elsewhere. Inside Kubernetes this becomes the Service name.
+      - targets: ["host.docker.internal:9000"]
