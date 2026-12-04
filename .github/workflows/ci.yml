@@ -135,3 +135,17 @@ jobs:
 
       - name: Smoke test the image
         run: tools/docker_smoke.sh llmgate:ci
+
+      # Scans the image for known vulnerabilities in the Ubuntu packages and libraries inside it.
+      # Any HIGH or CRITICAL finding fails the job. Findings that have no fix yet are ignored,
+      # because nothing can be done about them until the distribution ships a patch.
+      # Pinned to 0.35.0 on purpose: older tags of this action were hijacked in March 2026
+      # (GHSA-69fq-xp46-6x23) and 0.35.0 is an immutable release.
+      - name: Scan the image with Trivy
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: llmgate:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          vuln-type: os,library
