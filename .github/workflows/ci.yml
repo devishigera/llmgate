@@ -45,6 +45,28 @@ jobs:
           path: build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
+  clang-tidy:
+    name: Static analysis (clang-tidy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake libssl-dev clang-tidy
+
+      # Configuring downloads the libraries and writes build/compile_commands.json, which tells
+      # clang-tidy how each file is compiled. Nothing needs to be built.
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      # The checks, and what is switched off and why, are in .clang-tidy.
+      # Any finding fails the job (WarningsAsErrors).
+      - name: clang-tidy
+        run: git ls-files 'src/*.cpp' | xargs clang-tidy -p build --quiet
+
   docker-image:
     name: Docker image (build and smoke test)
     runs-on: ubuntu-24.04
