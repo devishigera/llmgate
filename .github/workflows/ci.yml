@@ -67,6 +67,62 @@ jobs:
       - name: clang-tidy
         run: git ls-files 'src/*.cpp' | xargs clang-tidy -p build --quiet
 
+  sanitizers:
+    name: Sanitizers (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # One sanitizer failing must not hide the result of the other.
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan + UBSan
+            id: asan
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=undefined
+          - name: TSan
+            id: tsan
+            flags: -fsanitize=thread
+    env:
+      SAN_FLAGS: ${{ matrix.flags }} -fno-omit-frame-pointer -O1 -g
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=0:halt_on_error=1:strict_string_checks=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake libssl-dev
+
+      # ThreadSanitizer maps memory at fixed addresses and crashes on kernels that randomise
+      # the address space too widely. The hosted runners use 32 bits, TSan needs 28 or less.
+      - name: Lower address randomisation (TSan only)
+        if: matrix.id == 'tsan'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: >
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="$SAN_FLAGS"
+          -DCMAKE_EXE_LINKER_FLAGS="$SAN_FLAGS"
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      # No retry here. A race that shows up once in a while is exactly what this job is for,
+      # so a second chance would hide it.
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Keep the test log if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-log-${{ matrix.id }}
+          path: build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
   docker-image:
     name: Docker image (build and smoke test)
     runs-on: ubuntu-24.04
