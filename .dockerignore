@@ -1,0 +1,12 @@
+.git
+.gitignore
+.DS_Store
+build*/
+bench-results/
+docs/
+tools/
+README.md
+*.wal
+*.snapshot
+*.snapshot.tmp
+config/*.local.json
