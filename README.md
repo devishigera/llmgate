@@ -757,10 +757,12 @@ Rule for every phase: **finish with something that runs, is tested, and is pushe
 - [x] Write-ahead log + snapshot + crash recovery test.
 
 ### Phase 4: Containers + CI (Week 5)
-- [ ] Multi-stage **Dockerfile**: build stage compiles; final stage is minimal, runs as **non-root**.
-- [ ] GitHub Actions: build, run tests, `clang-tidy`, build image.
-- [ ] Add **ASan/UBSan** and **TSan** test jobs.
-- [ ] **Trivy** scan of the image; fail on high-severity findings.
+See [docs/ci.md](docs/ci.md) for what each CI check does.
+
+- [x] Multi-stage **Dockerfile**: build stage compiles; final stage is minimal, runs as **non-root**.
+- [x] GitHub Actions: build, run tests, `clang-tidy`, build image.
+- [x] Add **ASan/UBSan** and **TSan** test jobs.
+- [x] **Trivy** scan of the image; fail on high-severity findings.
 
 ### Phase 5: Observability + Reliability (Week 6)
 - [ ] Prometheus scrape config; Grafana dashboard (rate, errors, latency percentiles, cache hit rate, per-team spend).
