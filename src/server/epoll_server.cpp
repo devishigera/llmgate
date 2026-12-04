@@ -1,4 +1,5 @@
 #include "llmgate/server/epoll_server.h"
+#include "llmgate/util/errno_text.h"
 
 #ifdef __linux__
 
@@ -78,14 +79,14 @@ struct EpollServer::Conn {
 };
 
 EpollServer::EpollServer(const Router& router, EpollServerOptions options)
-    : router_(router), options_(std::move(options)) {
+    : router_(router), options_(options) {
     limits_.max_body_bytes = options_.max_body_bytes;
     limits_.max_header_bytes = options_.max_header_bytes;
     if (options_.worker_threads == 0) options_.worker_threads = 1;
 
     // Created here (not in run()) so stop() works even before run() starts.
     wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (wake_fd_ < 0) throw std::runtime_error(std::string("eventfd failed: ") + std::strerror(errno));
+    if (wake_fd_ < 0) throw std::runtime_error(std::string("eventfd failed: ") + errno_text(errno));
 }
 
 EpollServer::~EpollServer() {
@@ -119,14 +120,14 @@ bool EpollServer::bind(const std::string& host, int port) {
 
     int fd = ::socket(found->ai_family, found->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, found->ai_protocol);
     if (fd < 0) {
-        last_error_ = std::string("socket: ") + std::strerror(errno);
+        last_error_ = std::string("socket: ") + errno_text(errno);
         ::freeaddrinfo(found);
         return false;
     }
     const int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     if (::bind(fd, found->ai_addr, found->ai_addrlen) != 0 || ::listen(fd, options_.backlog) != 0) {
-        last_error_ = std::string("cannot listen on ") + host + ":" + service + ": " + std::strerror(errno);
+        last_error_ = std::string("cannot listen on ") + host + ":" + service + ": " + errno_text(errno);
         ::close(fd);
         ::freeaddrinfo(found);
         return false;
@@ -220,7 +221,7 @@ void EpollServer::run_stream(const Job& job, HttpResponse& response) {
             send_chunk, state, chunked, options_.stream_buffer_bytes);
         try {
             response.stream(writer);
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch)
             // A producer must not throw; if it does, the stream simply ends here.
         }
     }
@@ -607,7 +608,7 @@ bool EpollServer::run() {
 
     epoll_fd_ = ::epoll_create1(EPOLL_CLOEXEC);
     if (epoll_fd_ < 0) {
-        last_error_ = std::string("epoll_create1: ") + std::strerror(errno);
+        last_error_ = std::string("epoll_create1: ") + errno_text(errno);
         return false;
     }
     spare_fd_ = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -628,7 +629,7 @@ bool EpollServer::run() {
     while (true) {
         const int n = ::epoll_wait(epoll_fd_, events.data(), static_cast<int>(events.size()), 100);
         if (n < 0 && errno != EINTR) {
-            last_error_ = std::string("epoll_wait: ") + std::strerror(errno);
+            last_error_ = std::string("epoll_wait: ") + errno_text(errno);
             break;
         }
         for (int i = 0; i < n; ++i) {

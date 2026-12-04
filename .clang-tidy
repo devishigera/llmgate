@@ -1,0 +1,36 @@
+# Static analysis for LLMGate. CI runs it on every pull request (see .github/workflows/ci.yml).
+# To run it yourself:  clang-tidy -p build-linux src/app/app.cpp   (needs a build dir made with
+#   cmake -B build-linux -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+#
+# What is on: likely bugs (bugprone), avoidable slowness (performance), the compiler-style
+# path analysis (clang-analyzer), and non-thread-safe C functions (concurrency-mt-unsafe).
+# What is off, and why: see the comments below.
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  clang-analyzer-*,
+  concurrency-mt-unsafe,
+  misc-throw-by-value-catch-by-reference,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -performance-enum-size,
+  -performance-avoid-endl
+
+# Off: easily-swappable-parameters (any function with two ints or two strings is flagged),
+#      exception-escape (flags destructors that cannot realistically throw),
+#      implicit-widening-of-multiplication-result (flags constants like 16 * 1024),
+#      performance-enum-size (saves bytes nobody needs), performance-avoid-endl (we want the flush
+#      in the few startup and error messages that use it).
+# A finding that is intentional is silenced on its own line with
+#   // NOLINT(check-name)
+# plus a comment that says why.
+
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/include/llmgate/.*'
+CheckOptions:
+  # glibc (the Linux C library) makes getenv and strerror safe to call from threads;
+  # this keeps the check for functions that are really unsafe, such as strtok or localtime.
+  - key: concurrency-mt-unsafe.FunctionSet
+    value: glibc

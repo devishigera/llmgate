@@ -1,4 +1,5 @@
 #include "llmgate/budget/wal.h"
+#include "llmgate/util/errno_text.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -26,7 +27,7 @@ std::array<std::uint32_t, 256> make_crc_table() {
 }
 
 [[noreturn]] void fail_errno(const std::string& what, const std::string& path) {
-    throw std::runtime_error("wal: " + what + " " + path + ": " + std::strerror(errno));
+    throw std::runtime_error("wal: " + what + " " + path + ": " + errno_text(errno));
 }
 
 std::string hex8(std::uint32_t v) {

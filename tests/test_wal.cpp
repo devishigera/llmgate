@@ -20,6 +20,7 @@
 #include "llmgate/app/app.h"
 #include "llmgate/budget/budget_tracker.h"
 #include "llmgate/budget/wal.h"
+#include "llmgate/util/errno_text.h"
 #include "llmgate/config/config.h"
 #include "llmgate/util/sha256.h"
 
@@ -862,4 +863,28 @@ TEST(AppWal, ShutdownLeavesAnEmptyLogAndASnapshot) {
     }
     EXPECT_EQ(slurp(dir.file("budget.wal")), "");
     EXPECT_NE(slurp(dir.file("budget.wal.snapshot")).find("LLMGATE-SNAPSHOT 1 "), std::string::npos);
+}
+
+TEST(ErrnoText, GivesTheMessageForAnErrorNumber) {
+    EXPECT_EQ(errno_text(ENOENT), "No such file or directory");
+    EXPECT_FALSE(errno_text(EACCES).empty());
+}
+
+TEST(ErrnoText, UnknownNumbersStillGiveSomeText) {
+    EXPECT_FALSE(errno_text(99999).empty());
+}
+
+TEST(ErrnoText, WorksFromManyThreadsAtOnce) {
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&] {
+            for (int i = 0; i < 2000; ++i) {
+                if (errno_text(ENOENT) != "No such file or directory") ++wrong;
+                if (errno_text(EACCES) != "Permission denied") ++wrong;
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    EXPECT_EQ(wrong.load(), 0);
 }
