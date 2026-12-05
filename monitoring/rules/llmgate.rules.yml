@@ -1,0 +1,87 @@
+# Recording rules and alerts for LLMGate. The targets behind them are explained in docs/slo.md.
+#
+# SLO 1, availability: 99.5% of /v1/chat requests are not 5xx   -> error budget 0.5% (0.005)
+# SLO 2, latency:      95% of /v1/chat requests finish in 5 s    -> error budget 5%   (0.05)
+#
+# "Burn rate" = how many times faster than allowed the budget is being used.
+# 1x would use exactly the whole budget over the SLO period; 14.4x empties a 30-day budget in about 2 days.
+
+groups:
+  - name: llmgate-slo-ratios
+    rules:
+      # Share of requests that were 5xx, over four windows.
+      - record: llmgate:availability_errors:ratio_rate5m
+        expr: (sum(rate(llmgate_requests_total{status=~"5.."}[5m])) or vector(0)) / sum(rate(llmgate_requests_total[5m]))
+      - record: llmgate:availability_errors:ratio_rate30m
+        expr: (sum(rate(llmgate_requests_total{status=~"5.."}[30m])) or vector(0)) / sum(rate(llmgate_requests_total[30m]))
+      - record: llmgate:availability_errors:ratio_rate1h
+        expr: (sum(rate(llmgate_requests_total{status=~"5.."}[1h])) or vector(0)) / sum(rate(llmgate_requests_total[1h]))
+      - record: llmgate:availability_errors:ratio_rate6h
+        expr: (sum(rate(llmgate_requests_total{status=~"5.."}[6h])) or vector(0)) / sum(rate(llmgate_requests_total[6h]))
+
+      # Share of requests that took longer than 5 seconds (1 minus the share that finished within 5 s).
+      - record: llmgate:latency_slow:ratio_rate5m
+        expr: 1 - sum(rate(llmgate_request_duration_seconds_bucket{le="5"}[5m])) / sum(rate(llmgate_request_duration_seconds_count[5m]))
+      - record: llmgate:latency_slow:ratio_rate1h
+        expr: 1 - sum(rate(llmgate_request_duration_seconds_bucket{le="5"}[1h])) / sum(rate(llmgate_request_duration_seconds_count[1h]))
+
+  - name: llmgate-alerts
+    rules:
+      # ---- the SLOs: alert on how fast the error budget is being used --------------------
+      # Both windows must agree: the long one shows it is real, the short one shows it is still happening.
+      - alert: LLMGateErrorBudgetFastBurn
+        expr: llmgate:availability_errors:ratio_rate1h > (14.4 * 0.005) and llmgate:availability_errors:ratio_rate5m > (14.4 * 0.005)
+        for: 2m
+        labels: {severity: critical, slo: availability}
+        annotations:
+          summary: "More than 7.2% of requests are failing (5xx)"
+          description: "The availability error budget is burning 14.4x too fast. At this rate a 30-day budget is gone in about 2 days. Look at the 5xx panel and the breaker panel on the LLMGate dashboard."
+
+      - alert: LLMGateErrorBudgetSlowBurn
+        expr: llmgate:availability_errors:ratio_rate6h > (6 * 0.005) and llmgate:availability_errors:ratio_rate30m > (6 * 0.005)
+        for: 15m
+        labels: {severity: warning, slo: availability}
+        annotations:
+          summary: "More than 3% of requests have been failing (5xx) for hours"
+          description: "A slow leak: the budget burns 6x too fast. A 30-day budget would be gone in about 5 days."
+
+      - alert: LLMGateLatencySLOBurn
+        expr: llmgate:latency_slow:ratio_rate1h > 0.25 and llmgate:latency_slow:ratio_rate5m > 0.25
+        for: 5m
+        labels: {severity: warning, slo: latency}
+        annotations:
+          summary: "More than 25% of requests take longer than 5 seconds"
+          description: "The latency target is 95% within 5 s, so 5% may be slower. This is 5x that. Usually a slow or overloaded provider; check the latency and failover panels."
+
+      # ---- causes: things that are wrong even if users have not noticed yet ----------------
+      - alert: LLMGateDown
+        expr: up{job="llmgate"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Prometheus cannot scrape the gateway"
+          description: "The gateway is down, or /metrics is unreachable from Prometheus."
+
+      - alert: LLMGateProviderBreakerOpen
+        expr: llmgate_breaker_state == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Circuit breaker open for provider {{ $labels.provider }}"
+          description: "The gateway has stopped calling this provider. Requests use the next provider, if there is one."
+
+      - alert: LLMGateAllProvidersDown
+        expr: min(llmgate_breaker_state) >= 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Every provider's circuit breaker is open"
+          description: "No provider can answer. Requests fail with 502 until a breaker lets a test call through."
+
+      - alert: LLMGateBudgetLogWriteErrors
+        expr: max(llmgate_budget_wal_errors) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "The budget log cannot be written"
+          description: "Daily token budgets might not survive a crash or restart. Check disk space and permissions of the WAL folder."
