@@ -765,9 +765,11 @@ See [docs/ci.md](docs/ci.md) for what each CI check does.
 - [x] **Trivy** scan of the image; fail on high-severity findings.
 
 ### Phase 5: Observability + Reliability (Week 6)
-- [ ] Prometheus scrape config; Grafana dashboard (rate, errors, latency percentiles, cache hit rate, per-team spend).
-- [ ] Define **SLOs** in `docs/slo.md` (e.g. availability 99.5%, p95 latency target) and alert rules.
-- [ ] **Chaos script:** kill provider, inject latency, flood requests; capture screenshots showing breaker + failover.
+See [docs/monitoring.md](docs/monitoring.md), [docs/slo.md](docs/slo.md) and [docs/chaos.md](docs/chaos.md).
+
+- [x] Prometheus scrape config; Grafana dashboard (rate, errors, latency percentiles, cache hit rate, per-team spend).
+- [x] Define **SLOs** in `docs/slo.md` (e.g. availability 99.5%, p95 latency target) and alert rules.
+- [x] **Chaos script:** kill provider, inject latency, flood requests; capture screenshots showing breaker + failover.
 
 ### Phase 6: Kubernetes (Week 7)
 - [ ] `kind` cluster; Deployment (replicas, resource requests/limits), Service, ConfigMap, Secret.
