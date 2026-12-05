@@ -1,0 +1,12 @@
+# Settings that are not secret: plain environment variables for the gateway.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmgate-env
+  labels:
+    app.kubernetes.io/name: llmgate
+data:
+  LLMGATE_LOG_LEVEL: "info"
+  # How long the gateway waits for running requests after it is told to stop (seconds).
+  # terminationGracePeriodSeconds in the Deployment must be a little higher than this.
+  LLMGATE_SHUTDOWN_SECONDS: "8"

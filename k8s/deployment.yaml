@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmgate
+  labels:
+    app.kubernetes.io/name: llmgate
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llmgate
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never remove an old pod before a new one runs
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llmgate
+      annotations:
+        # Prometheus-style hint; not used by anything yet (the scrape setup comes with the monitoring stack).
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Kubernetes would otherwise put variables such as LLMGATE_PORT=tcp://10.96.0.5:80 into every pod, one set per
+      # Service, named after the Service. The gateway reads LLMGATE_PORT as its listen port and would refuse to start.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001          # lets uid 10001 write to the emptyDir below
+      containers:
+        - name: llmgate
+          image: llmgate:dev
+          imagePullPolicy: IfNotPresent   # the image is loaded into kind, not pulled from a registry
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: llmgate-env
+          resources:
+            requests:        # what the scheduler reserves for this pod
+              cpu: 100m
+              memory: 64Mi
+            limits:          # the most it may use; above the memory limit it is killed
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/llmgate
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/llmgate
+      volumes:
+        - name: config
+          secret:
+            secretName: llmgate-config
+            defaultMode: 0440
+            items:
+              - key: llmgate.json
+                path: llmgate.json
+        - name: data
+          emptyDir: {}       # the budget log; lost when the pod is replaced (see docs/kubernetes.md)
