@@ -1,7 +1,11 @@
 # Prometheus configuration for LLMGate.
 global:
   scrape_interval: 5s       # how often /metrics is read
-  evaluation_interval: 5s   # how often rules are checked (rules are added in task 5.2)
+  evaluation_interval: 15s  # how often the rules in monitoring/rules are checked
+
+# Recording rules and alerts. The test file (*.rules.test.yml) does not match this pattern on purpose.
+rule_files:
+  - /etc/prometheus/rules/*.rules.yml
 
 scrape_configs:
   - job_name: llmgate

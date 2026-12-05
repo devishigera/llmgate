@@ -1,0 +1,138 @@
+# Unit tests for the alert rules. Run them with:
+#   promtool test rules monitoring/rules/llmgate.rules.test.yml
+rule_files:
+  - llmgate.rules.yml
+evaluation_interval: 1m
+
+tests:
+  # 40% of requests fail for 90 minutes: the fast-burn alert must fire.
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_requests_total{status="200"}'
+        values: '0+60x120'
+      - series: 'llmgate_requests_total{status="500"}'
+        values: '0+40x120'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: LLMGateErrorBudgetFastBurn
+        exp_alerts:
+          - exp_labels: {severity: critical, slo: availability}
+            exp_annotations:
+              summary: "More than 7.2% of requests are failing (5xx)"
+              description: "The availability error budget is burning 14.4x too fast. At this rate a 30-day budget is gone in about 2 days. Look at the 5xx panel and the breaker panel on the LLMGate dashboard."
+
+  # Healthy traffic, no 5xx at all: no availability alert.
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_requests_total{status="200"}'
+        values: '0+60x400'
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: LLMGateErrorBudgetFastBurn
+        exp_alerts: []
+      - eval_time: 380m
+        alertname: LLMGateErrorBudgetSlowBurn
+        exp_alerts: []
+
+  # 4% failing for 7 hours: above the slow-burn line (3%) but below the fast-burn line (7.2%).
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_requests_total{status="200"}'
+        values: '0+96x500'
+      - series: 'llmgate_requests_total{status="500"}'
+        values: '0+4x500'
+    alert_rule_test:
+      - eval_time: 400m
+        alertname: LLMGateErrorBudgetSlowBurn
+        exp_alerts:
+          - exp_labels: {severity: warning, slo: availability}
+            exp_annotations:
+              summary: "More than 3% of requests have been failing (5xx) for hours"
+              description: "A slow leak: the budget burns 6x too fast. A 30-day budget would be gone in about 5 days."
+      - eval_time: 400m
+        alertname: LLMGateErrorBudgetFastBurn
+        exp_alerts: []
+
+  # Half the requests take longer than 5 s (they land only in the le="10" bucket and above).
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_request_duration_seconds_bucket{le="5"}'
+        values: '0+30x120'
+      - series: 'llmgate_request_duration_seconds_bucket{le="+Inf"}'
+        values: '0+60x120'
+      - series: 'llmgate_request_duration_seconds_count'
+        values: '0+60x120'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: LLMGateLatencySLOBurn
+        exp_alerts:
+          - exp_labels: {severity: warning, slo: latency}
+            exp_annotations:
+              summary: "More than 25% of requests take longer than 5 seconds"
+              description: "The latency target is 95% within 5 s, so 5% may be slower. This is 5x that. Usually a slow or overloaded provider; check the latency and failover panels."
+
+  # The gateway cannot be scraped.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="llmgate"}'
+        values: '1 1 1 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LLMGateDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LLMGateDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: llmgate}
+            exp_annotations:
+              summary: "Prometheus cannot scrape the gateway"
+              description: "The gateway is down, or /metrics is unreachable from Prometheus."
+
+  # One provider's breaker is open while the other is closed: a warning, not "all down".
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_breaker_state{provider="local"}'
+        values: '1x10'
+      - series: 'llmgate_breaker_state{provider="backup"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LLMGateProviderBreakerOpen
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: local}
+            exp_annotations:
+              summary: "Circuit breaker open for provider local"
+              description: "The gateway has stopped calling this provider. Requests use the next provider, if there is one."
+      - eval_time: 5m
+        alertname: LLMGateAllProvidersDown
+        exp_alerts: []
+
+  # Both breakers open: the critical alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_breaker_state{provider="local"}'
+        values: '1x10'
+      - series: 'llmgate_breaker_state{provider="backup"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LLMGateAllProvidersDown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Every provider's circuit breaker is open"
+              description: "No provider can answer. Requests fail with 502 until a breaker lets a test call through."
+
+  # Budget log failures.
+  - interval: 1m
+    input_series:
+      - series: 'llmgate_budget_wal_errors'
+        values: '0 0 3 3 3 3 3'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LLMGateBudgetLogWriteErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The budget log cannot be written"
+              description: "Daily token budgets might not survive a crash or restart. Check disk space and permissions of the WAL folder."
