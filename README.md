@@ -772,10 +772,12 @@ See [docs/monitoring.md](docs/monitoring.md), [docs/slo.md](docs/slo.md) and [do
 - [x] **Chaos script:** kill provider, inject latency, flood requests; capture screenshots showing breaker + failover.
 
 ### Phase 6: Kubernetes (Week 7)
-- [ ] `kind` cluster; Deployment (replicas, resource requests/limits), Service, ConfigMap, Secret.
-- [ ] **Liveness and readiness probes**; graceful termination (`terminationGracePeriodSeconds`).
-- [ ] Horizontal Pod Autoscaler (optional).
-- [ ] Note design issue to document: rate limits are per-pod in memory; discuss how a shared store (e.g. Redis) or consistent hashing would fix it.
+See [docs/kubernetes.md](docs/kubernetes.md) and [docs/design-rate-limits.md](docs/design-rate-limits.md).
+
+- [x] `kind` cluster; Deployment (replicas, resource requests/limits), Service, ConfigMap, Secret.
+- [x] **Liveness and readiness probes**; graceful termination (`terminationGracePeriodSeconds`).
+- [ ] Horizontal Pod Autoscaler (optional). _Skipped on purpose: see docs/design-rate-limits.md._
+- [x] Note design issue to document: rate limits are per-pod in memory; discuss how a shared store (e.g. Redis) or consistent hashing would fix it.
 
 ### Phase 7: IaC + Delivery (Week 8)
 - [ ] **Terraform:** provision a small cloud environment (free tier / credits).
