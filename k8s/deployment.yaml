@@ -27,6 +27,7 @@ spec:
       # Kubernetes would otherwise put variables such as LLMGATE_PORT=tcp://10.96.0.5:80 into every pod, one set per
       # Service, named after the Service. The gateway reads LLMGATE_PORT as its listen port and would refuse to start.
       enableServiceLinks: false
+      # Budget: preStop 5 s + the gateway's own drain (LLMGATE_SHUTDOWN_SECONDS = 8 s) = 13 s, well under 30 s.
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
@@ -43,6 +44,29 @@ spec:
           envFrom:
             - configMapRef:
                 name: llmgate-env
+          # Ready = the gateway answers /health. Only ready pods receive traffic from the Service.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2      # 2 misses in a row (10 s): take the pod out of the Service
+          # Alive = the gateway still answers /health. If not, Kubernetes restarts the container.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3      # 3 misses in a row (30 s): restart
+          lifecycle:
+            preStop:
+              # Runs BEFORE the stop signal. While it sleeps the pod is already being removed from the Service,
+              # so by the time the gateway starts shutting down (and refuses new connections) nobody sends it new requests.
+              exec:
+                command: ["sleep", "5"]
           resources:
             requests:        # what the scheduler reserves for this pod
               cpu: 100m

@@ -51,6 +51,24 @@ kubectl logs deployment/llmgate --tail=5
 kubectl describe deployment llmgate
 ```
 
+## Probes and graceful termination
+
+- **Readiness probe** (`/health` every 5 s). A pod that does not answer twice in a row is taken out of the Service, so it gets no traffic. A new pod only starts receiving requests once it passes.
+- **Liveness probe** (`/health` every 10 s, after a 10 s delay). Three misses in a row and Kubernetes restarts the container. This rescues a gateway that is stuck but still running.
+- **`preStop: sleep 5`.** When a pod is deleted (an update, a scale-down, a node drain), Kubernetes does two things at the same time: it starts removing the pod from the Service, and it sends the stop signal. Spreading the removal to every node takes a second or two. The gateway, on the signal, immediately stops accepting connections (Phase 3), so a request sent in that gap would be refused. The `preStop` hook runs first and delays the signal by 5 s, so the pod is out of the Service before it begins to shut down.
+- **Time budget.** 5 s (`preStop`) + up to 8 s (the gateway drains running requests) = 13 s, inside `terminationGracePeriodSeconds: 30`.
+- `/health` only says "the process answers". It does not check providers on purpose: if the provider is down the gateway should still run and fail over, not be restarted in a loop.
+
+### Proving it: the rollout test
+
+`tools/k8s_rollout_test.sh` starts a load generator inside the cluster (about 10 requests a second to the Service), then restarts the Deployment, deletes one pod, and counts the status line of every request. It prints `PASS` only if all of them were `HTTP/1.1 200 OK`.
+
+```
+tools/k8s_rollout_test.sh
+```
+
+To see what the probes and the hook change, run it once with the Deployment from 6.1 (no probes, no `preStop`) and once after `kubectl apply -f k8s/`. A dropped request shows as `connect-failed` or `no-response`. The first run may or may not drop requests (a quiet single-node cluster is lucky); the second must not.
+
 ## Clean up
 
 ```
