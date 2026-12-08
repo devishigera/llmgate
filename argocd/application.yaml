@@ -1,0 +1,22 @@
+# Tells Argo CD: "keep the cluster equal to the Helm chart at deploy/helm/llmgate on branch main of this repo."
+# Apply it once by hand (kubectl apply -f argocd/application.yaml); after that Argo CD does the deploying.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: llmgate
+  namespace: argocd          # Application objects always live in Argo CD's own namespace
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/devishigera/llmgate.git
+    targetRevision: main
+    path: deploy/helm/llmgate
+  destination:
+    server: https://kubernetes.default.svc    # "this same cluster"
+    namespace: llmgate                        # where the gateway pods go
+  syncPolicy:
+    automated:
+      prune: true        # delete cluster objects that are no longer in git
+      selfHeal: true     # undo manual changes made with kubectl
+    syncOptions:
+      - CreateNamespace=true
