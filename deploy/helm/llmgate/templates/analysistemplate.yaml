@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "llmgate.name" . }}-error-rate
+  labels:
+    {{- include "llmgate.labels" . | nindent 4 }}
+spec:
+  args:
+    - name: canary-hash        # filled in by the Rollout with the hash of the new pods
+  metrics:
+    - name: canary-5xx-ratio
+      interval: {{ .Values.rollout.analysis.interval }}
+      count: {{ .Values.rollout.analysis.count }}
+      initialDelay: {{ .Values.rollout.analysis.initialDelay }}
+      failureLimit: {{ .Values.rollout.analysis.failureLimit }}
+      # Pass when there is no data yet (no traffic reached the new pods) or the ratio is small enough.
+      successCondition: len(result) == 0 || result[0] <= {{ .Values.rollout.analysis.maxErrorRatio }}
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress }}
+          # 5xx answers per second divided by all answers per second, for the new pods only.
+          query: |
+            sum(rate(llmgate_requests_total{status=~"5..",rollouts_pod_template_hash="{{`{{args.canary-hash}}`}}"}[1m]))
+            /
+            sum(rate(llmgate_requests_total{rollouts_pod_template_hash="{{`{{args.canary-hash}}`}}"}[1m]))

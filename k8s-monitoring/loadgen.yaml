@@ -1,0 +1,34 @@
+# A tiny traffic generator INSIDE the cluster: about 5 requests per second to the gateway Service, spread over all pods
+# (old and new). A canary can only be judged while requests reach it. Demo key only (see k8s/secret.yaml).
+# Apply:  kubectl apply -f k8s-monitoring/loadgen.yaml        Stop:  kubectl delete -f k8s-monitoring/loadgen.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: loadgen
+  template:
+    metadata:
+      labels:
+        app: loadgen
+    spec:
+      containers:
+        - name: loadgen
+          image: curlimages/curl:8.10.1
+          command:
+            - sh
+            - -c
+            - |
+              while true; do
+                curl -s -o /dev/null --max-time 5 http://llmgate.llmgate.svc.cluster.local/v1/chat \
+                  -H "Authorization: Bearer lg_live_docker_demo" \
+                  -d '{"model":"m","messages":[{"role":"user","content":"hi"}]}'
+                sleep 0.2
+              done
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }

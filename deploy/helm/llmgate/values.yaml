@@ -1,7 +1,8 @@
 # Every setting you may want to change lives here. Templates read these with {{ .Values.xxx }}.
 # Override on the command line:  helm install llmgate deploy/helm/llmgate --set replicaCount=3
 
-replicaCount: 2
+# 4 pods so that a canary step of 25% means exactly 1 pod.
+replicaCount: 4
 
 image:
   repository: llmgate
@@ -24,6 +25,24 @@ terminationGracePeriodSeconds: 30
 resources:
   requests: { cpu: 100m, memory: 64Mi }
   limits:   { cpu: 500m, memory: 256Mi }
+
+# Canary release (Argo Rollouts). The pods are replaced in steps; while that happens an analysis measures the
+# share of 5xx answers from the NEW pods only. If it is above the threshold the rollout is aborted and the old
+# version takes all the traffic again.
+rollout:
+  steps:
+    - setWeight: 25            # 25% of the pods run the new version
+    - pause: { duration: 60s }
+    - setWeight: 50
+    - pause: { duration: 60s }
+    # after the last step the new version gets 100%
+  analysis:
+    prometheusAddress: http://prometheus.monitoring.svc:9090
+    interval: 15s              # how often the query runs
+    count: 6                   # how many times (6 x 15 s = 90 s, shorter than the pauses above)
+    initialDelay: 20s          # give the new pods time to receive some traffic first
+    failureLimit: 1            # one bad measurement is tolerated, a second one aborts
+    maxErrorRatio: 0.05        # more than 5% 5xx answers = bad
 
 # The gateway's config file. It only holds SHA-256 hashes of API keys, never raw keys.
 # DEMO ONLY: same public demo keys as k8s/secret.yaml (lg_live_docker_demo, lg_live_ratelimit_demo).
