@@ -53,7 +53,7 @@ config:
   server: { backend: epoll, worker_threads: 64 }
   wal: { path: /var/lib/llmgate/budget.wal, fsync: interval, fsync_interval_ms: 100, snapshot_every_records: 1000 }
   providers:
-    - { name: ollama, type: ollama, url: "http://127.0.0.1:1", timeout_ms: 500, priority: 1 }
+    - { name: mock, type: mock, priority: 1 }
   keys:
     - team: demo
       key_sha256: f71a6e2cc87b6544563c664a5bdfcc298fd645a160bb03d717d09648a1b623c6
