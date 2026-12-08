@@ -1,0 +1,46 @@
+# Every setting you may want to change lives here. Templates read these with {{ .Values.xxx }}.
+# Override on the command line:  helm install llmgate deploy/helm/llmgate --set replicaCount=3
+
+replicaCount: 2
+
+image:
+  repository: llmgate
+  tag: dev                    # empty ("") would fall back to the chart's appVersion
+  pullPolicy: IfNotPresent    # the image is loaded into kind, not pulled from a registry
+
+service:
+  type: ClusterIP
+  port: 80                    # port of the Service; the container listens on 8080
+
+# Plain environment variables for the gateway (become the ConfigMap).
+env:
+  LLMGATE_LOG_LEVEL: "info"
+  LLMGATE_SHUTDOWN_SECONDS: "8"   # terminationGracePeriodSeconds must stay above preStop + this
+
+# Seconds the preStop hook sleeps before the stop signal (lets the Service forget the pod first).
+preStopSleepSeconds: 5
+terminationGracePeriodSeconds: 30
+
+resources:
+  requests: { cpu: 100m, memory: 64Mi }
+  limits:   { cpu: 500m, memory: 256Mi }
+
+# The gateway's config file. It only holds SHA-256 hashes of API keys, never raw keys.
+# DEMO ONLY: same public demo keys as k8s/secret.yaml (lg_live_docker_demo, lg_live_ratelimit_demo).
+# For real use set existingSecret to a Secret you created yourself (see docs/helm.md) and ignore this block.
+existingSecret: ""            # name of a Secret that has the key llmgate.json
+config:
+  listen: "0.0.0.0:8080"
+  server: { backend: epoll, worker_threads: 64 }
+  wal: { path: /var/lib/llmgate/budget.wal, fsync: interval, fsync_interval_ms: 100, snapshot_every_records: 1000 }
+  providers:
+    - { name: mock, type: mock, priority: 1 }
+  keys:
+    - team: demo
+      key_sha256: f71a6e2cc87b6544563c664a5bdfcc298fd645a160bb03d717d09648a1b623c6
+      rate_limit: { burst: 50, per_second: 20 }
+      daily_token_budget: 100000
+    - team: ratedemo
+      key_sha256: 6b1747be3c60873f90bd6ccd6fc6019397e5eb72f926201894b2896f6e679101
+      rate_limit: { burst: 10, per_second: 1 }
+      daily_token_budget: 1000000
