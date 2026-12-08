@@ -1,0 +1,6 @@
+LLMGate {{ .Chart.AppVersion }} installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Check it:
+  kubectl get pods -l app.kubernetes.io/name={{ include "llmgate.name" . }}
+  kubectl port-forward svc/{{ include "llmgate.name" . }} 8080:{{ .Values.service.port }}
+  curl http://localhost:8080/health
