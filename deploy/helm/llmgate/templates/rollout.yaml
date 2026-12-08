@@ -1,5 +1,5 @@
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: {{ include "llmgate.name" . }}
   labels:
@@ -10,10 +10,20 @@ spec:
     matchLabels:
       {{- include "llmgate.selector" . | nindent 6 }}
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 0
+    canary:
       maxSurge: 1
+      maxUnavailable: 0
+      # Runs in the background from step index 1 (the first pause) on, next to the steps.
+      analysis:
+        templates:
+          - templateName: {{ include "llmgate.name" . }}-error-rate
+        startingStep: 1
+        args:
+          - name: canary-hash
+            valueFrom:
+              podTemplateHashValue: Latest    # label value that identifies the NEW pods
+      steps:
+        {{- toYaml .Values.rollout.steps | nindent 8 }}
   template:
     metadata:
       labels:

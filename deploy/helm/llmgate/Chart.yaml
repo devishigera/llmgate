@@ -2,5 +2,5 @@ apiVersion: v2
 name: llmgate
 description: LLMGate, a C++ gateway in front of LLM providers (auth, rate limits, budgets, cache, failover, metrics)
 type: application
-version: 0.1.0        # version of the chart itself; bump when the templates change
+version: 0.2.0        # version of the chart itself; bump when the templates change (0.2.0: Rollout instead of Deployment)
 appVersion: "0.6.0"   # version of the gateway the chart deploys by default
