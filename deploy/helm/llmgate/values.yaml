@@ -16,7 +16,7 @@ service:
 # Plain environment variables for the gateway (become the ConfigMap).
 env:
   LLMGATE_LOG_LEVEL: "info"
-  LLMGATE_SHUTDOWN_SECONDS: "8"   # terminationGracePeriodSeconds must stay above preStop + this
+  LLMGATE_SHUTDOWN_SECONDS: "9"   # terminationGracePeriodSeconds must stay above preStop + this
 
 # Seconds the preStop hook sleeps before the stop signal (lets the Service forget the pod first).
 preStopSleepSeconds: 5
