@@ -16,7 +16,9 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
 # ---------- runtime stage: only what the gateway needs to run ----------
 FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
+# "apt-get upgrade" pulls security fixes that the base image does not contain yet (the base tag is rebuilt only now and then).
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends libssl3t64 libstdc++6 ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin llmgate \
