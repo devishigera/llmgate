@@ -780,10 +780,12 @@ See [docs/kubernetes.md](docs/kubernetes.md) and [docs/design-rate-limits.md](do
 - [x] Note design issue to document: rate limits are per-pod in memory; discuss how a shared store (e.g. Redis) or consistent hashing would fix it.
 
 ### Phase 7: IaC + Delivery (Week 8)
-- [ ] **Terraform:** provision a small cloud environment (free tier / credits).
-- [ ] **Helm chart** for the app.
-- [ ] GitOps-style deploy (e.g. Argo CD) and a **canary rollout with auto-rollback** (e.g. Argo Rollouts), driven by error-rate metrics.
-- [ ] Image signing (cosign).
+See [docs/terraform.md](docs/terraform.md), [docs/helm.md](docs/helm.md), [docs/argocd.md](docs/argocd.md), [docs/rollouts.md](docs/rollouts.md) and [docs/signing.md](docs/signing.md).
+
+- [x] **Terraform:** provision a small environment. _Done on a local kind cluster instead of a paid cloud: see docs/terraform.md._
+- [x] **Helm chart** for the app.
+- [x] GitOps-style deploy (Argo CD) and a **canary rollout with auto-rollback** (Argo Rollouts), driven by error-rate metrics.
+- [x] Image signing (cosign).
 
 ### Phase 8: AI Layer (Weeks 9-10)
 - [ ] Embedding client + **semantic cache** (brute-force first, then LSH/HNSW).
