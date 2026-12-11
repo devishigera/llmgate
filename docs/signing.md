@@ -13,9 +13,12 @@ public log (Rekor). Nothing to store, rotate or leak.
 The job `publish-image` in `.github/workflows/ci.yml`:
 
 1. runs only for pushes to `main`, and only after build/test, clang-tidy, sanitizers and the Docker check passed;
-2. builds the image and pushes it as `ghcr.io/devishigera/llmgate:<commit sha>`;
-3. signs it by **digest** (the fingerprint of the image contents; a tag can be moved, a digest cannot);
-4. verifies the signature straight away, the same way a user would.
+2. `build-image` builds the image twice, **amd64 on an amd64 runner and arm64 on a native arm64 runner**, and pushes
+   each one without a tag, identified only by its digest;
+3. `publish-image` puts both under one tag, `ghcr.io/devishigera/llmgate:<commit sha>`, so an M-series Mac and an Intel
+   server both get the right build from the same tag;
+4. signs the combined image by **digest** (the fingerprint of the image contents; a tag can be moved, a digest cannot);
+5. verifies the signature straight away, the same way a user would.
 
 Pull requests never publish or sign: they cannot get the extra permissions (`packages: write`, `id-token: write`),
 which only this one job has.
@@ -39,5 +42,7 @@ A modified image, or one signed by any other workflow or branch, fails this comm
   admission policy (for example Kyverno or Sigstore policy-controller), which is not set up here.
 - The kind demo still runs the locally built `llmgate:dev`; the Helm chart can use the published image with
   `--set image.repository=ghcr.io/devishigera/llmgate --set image.tag=<sha>`.
+- The first published image (commit `1f7382e`) was amd64 only and could not run on an arm64 Mac (`no match for
+  platform in manifest`). That is why the build is now split per architecture.
 - If the first push fails with a 403, the package was not linked to the repository. Adding the label
   `org.opencontainers.image.source=https://github.com/devishigera/llmgate` to the Dockerfile fixes that.

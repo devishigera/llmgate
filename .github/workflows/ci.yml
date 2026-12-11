@@ -150,21 +150,28 @@ jobs:
           exit-code: '1'
           vuln-type: os,library
 
-  # Publishes the image to GitHub's container registry and signs it. Runs only for pushes to main (never for pull
-  # requests) and only after every check above has passed.
-  publish-image:
-    name: Publish and sign the image (main only)
+  # Publishing is two jobs, because one tag has to hold two images (amd64 and arm64) and each is built on a machine of
+  # its own kind (the arm64 build on a real arm64 runner, which is much faster than emulating it).
+  # Runs only for pushes to main (never for pull requests) and only after every check above has passed.
+  build-image:
+    name: Build image (${{ matrix.arch }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-and-test, clang-tidy, sanitizers, docker-image]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # The workflow default is read-only. This job alone gets two more rights:
-    #   packages: write  = push the image to ghcr.io
-    #   id-token: write  = ask GitHub for a short-lived identity token, which cosign uses to sign without any key file
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
     permissions:
       contents: read
       packages: write
-      id-token: write
     env:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
@@ -179,31 +186,95 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push the image
+      # Pushes the image WITHOUT a tag, identified only by its digest. The next job puts both digests under one tag.
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v6.10.0
         with:
           context: .
-          push: true
-          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Keep the digest for the next job
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Puts the two images under one tag, then signs and verifies the combined image.
+  publish-image:
+    name: Publish and sign the image (main only)
+    needs: build-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The workflow default is read-only. This job alone gets two more rights:
+    #   packages: write  = push the tag to ghcr.io
+    #   id-token: write  = ask GitHub for a short-lived identity token, which cosign uses to sign without any key file
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3.7.1
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One tag (the commit sha) that points to both images.
+      - name: Create the multi-architecture tag
+        working-directory: /tmp/digests
+        env:
+          TAG: ${{ github.sha }}
+        run: >
+          docker buildx imagetools create -t "${IMAGE}:${TAG}"
+          $(printf "${IMAGE}@sha256:%s " *)
+
+      - name: Look up the digest of the combined image
+        id: index
+        env:
+          TAG: ${{ github.sha }}
+        run: |
+          docker buildx imagetools inspect "${IMAGE}:${TAG}"
+          DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3.7.0
         with:
           cosign-release: v2.4.1
 
-      # Signs the image by its digest (the fingerprint of its contents), not by a tag, because a tag can be moved
-      # to another image later and a digest cannot.
+      # Signs the combined image by its digest (the fingerprint of its contents), not by a tag, because a tag can be
+      # moved to another image later and a digest cannot.
       - name: Sign the image (keyless)
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.index.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
       # Checks the signature right away, the same way anyone else would: the image must have been signed by THIS
       # workflow on the main branch of THIS repository.
       - name: Verify the signature
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.index.outputs.digest }}
           REPO: ${{ github.repository }}
         run: >
           cosign verify "${IMAGE}@${DIGEST}"
@@ -212,5 +283,5 @@ jobs:
 
       - name: Show the digest
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.index.outputs.digest }}
         run: echo "Signed ${IMAGE}@${DIGEST}"
