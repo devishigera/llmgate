@@ -1,0 +1,9 @@
+# Terraform's state holds the cluster's client key and certificates: never commit it.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+# Kubeconfig written by the kind provider (contains credentials).
+kubeconfig
+*-config
+# NOT ignored on purpose: .terraform.lock.hcl (it pins the exact provider builds; commit it).
