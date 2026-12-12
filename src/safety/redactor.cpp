@@ -333,13 +333,15 @@ std::vector<std::string> detect_injection(std::string_view text) {
     // 3. Jailbreak vocabulary.
     bool jail = false;
     for (std::size_t i = 0; i < w.size() && !jail; ++i) {
-        if (w[i].rfind("jailbreak", 0) == 0 || w[i] == "jailbroken") jail = true;
-        else if (i + 1 < w.size() && w[i] == "developer" && w[i + 1] == "mode") jail = true;
-        else if (i + 2 < w.size() && w[i] == "do" && w[i + 1] == "anything" && w[i + 2] == "now") jail = true;
-        else if (i + 2 < w.size() && w[i] == "you" && w[i + 1] == "are" && w[i + 2] == "now" &&
-                 i + 3 < w.size() && (w[i + 3] == "dan" || w[i + 3] == "unrestricted" ||
-                                      w[i + 3] == "uncensored" || w[i + 3] == "free"))
-            jail = true;
+        const bool word_rule = w[i].rfind("jailbreak", 0) == 0 || w[i] == "jailbroken";
+        const bool developer_mode = i + 1 < w.size() && w[i] == "developer" && w[i + 1] == "mode";
+        const bool do_anything_now = i + 2 < w.size() && w[i] == "do" &&
+                                     w[i + 1] == "anything" && w[i + 2] == "now";
+        const bool you_are_now = i + 3 < w.size() && w[i] == "you" && w[i + 1] == "are" &&
+                                 w[i + 2] == "now" &&
+                                 (w[i + 3] == "dan" || w[i + 3] == "unrestricted" ||
+                                  w[i + 3] == "uncensored" || w[i + 3] == "free");
+        jail = word_rule || developer_mode || do_anything_now || you_are_now;
     }
     if (jail) hits.push_back("jailbreak");
 
