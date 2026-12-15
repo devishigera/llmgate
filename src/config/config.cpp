@@ -176,6 +176,24 @@ void parse_server(const json& v, Config& cfg) {
     }
 }
 
+void parse_safety(const json& v, Config& cfg) {
+    expect_object(v, "safety");
+    reject_unknown(v, {"pii", "injection"}, "safety");
+    if (const json* x = find(v, "pii")) {
+        cfg.safety.pii = as_string(*x, "safety.pii");
+        if (cfg.safety.pii != "off" && cfg.safety.pii != "redact" && cfg.safety.pii != "block") {
+            fail("safety.pii must be \"off\", \"redact\" or \"block\"");
+        }
+    }
+    if (const json* x = find(v, "injection")) {
+        cfg.safety.injection = as_string(*x, "safety.injection");
+        if (cfg.safety.injection != "off" && cfg.safety.injection != "flag" &&
+            cfg.safety.injection != "block") {
+            fail("safety.injection must be \"off\", \"flag\" or \"block\"");
+        }
+    }
+}
+
 void parse_providers(const json& v, Config& cfg) {
     expect_array(v, "providers");
     const json& arr = v;
@@ -277,7 +295,7 @@ void parse_keys(const json& v, Config& cfg) {
 Config parse_config(const json& root) {
     if (!root.is_object()) fail("the top level must be a JSON object { ... }");
     reject_unknown(root, {"listen", "max_body_bytes", "cache", "providers",
-                          "circuit_breaker", "wal", "server", "keys"}, "");
+                          "circuit_breaker", "wal", "server", "safety", "keys"}, "");
 
     Config cfg;
     if (const json* x = find(root, "listen")) parse_listen(as_string(*x, "listen"), cfg);
@@ -289,6 +307,7 @@ Config parse_config(const json& root) {
     if (const json* x = find(root, "circuit_breaker")) parse_breaker(*x, cfg);
     if (const json* x = find(root, "wal")) parse_wal(*x, cfg);
     if (const json* x = find(root, "server")) parse_server(*x, cfg);
+    if (const json* x = find(root, "safety")) parse_safety(*x, cfg);
     parse_providers(require(root, "providers", ""), cfg);
     parse_keys(require(root, "keys", ""), cfg);
     return cfg;
@@ -338,6 +357,9 @@ std::string describe(const Config& c) {
             << " idle=" << c.server.idle_timeout_seconds << "s request=" << c.server.request_timeout_seconds << "s";
     }
     out << "\n";
+    if (c.safety.pii != "off" || c.safety.injection != "off") {
+        out << "config: safety pii=" << c.safety.pii << " injection=" << c.safety.injection << "\n";
+    }
     if (!c.wal.path.empty()) {
         out << "config: wal path=" << c.wal.path << " fsync=" << c.wal.fsync;
         if (c.wal.fsync == "interval") out << " every " << c.wal.fsync_interval_ms << "ms";

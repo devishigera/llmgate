@@ -116,6 +116,7 @@ App::App(const Config& config, const Clock& clock, WallClock wall_clock, Sleeper
 
     chat_ = std::make_unique<ChatHandler>(keys_, limiter_, cache_, providers_, &budget_,
                                           &metrics_, logger);
+    chat_->set_safety(config.safety);
     router_.add("POST", "/v1/chat", [this](const HttpRequest& request) {
         return chat_->handle(request);
     });
