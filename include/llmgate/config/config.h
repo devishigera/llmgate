@@ -64,6 +64,16 @@ struct ServerConfig {
     int request_timeout_seconds = 10; // epoll only: a request must fully arrive within this long
 };
 
+// Optional checks on the prompt text, run before it is cached or sent to a provider.
+//   pii:       "off", "redact" (replace emails, phones, cards ... with [EMAIL] etc.)
+//              or "block" (answer 400 pii_detected).
+//   injection: "off", "flag" (only note it in the log line) or "block" (answer 400 prompt_rejected).
+// Both are heuristics, not guarantees: see docs/safety.md.
+struct SafetyConfig {
+    std::string pii = "off";
+    std::string injection = "off";
+};
+
 struct Config {
     std::string listen_host = "0.0.0.0";
     int listen_port = 8080;
@@ -72,6 +82,7 @@ struct Config {
     BreakerConfig circuit_breaker;
     WalConfig wal;
     ServerConfig server;
+    SafetyConfig safety;
     std::vector<ProviderConfig> providers;
     std::vector<KeyConfig> keys;
 };

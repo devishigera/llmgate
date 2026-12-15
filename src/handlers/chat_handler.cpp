@@ -6,8 +6,10 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <optional>
 #include <string>
 
+#include "llmgate/safety/redactor.h"
 #include "llmgate/util/sha256.h"
 
 namespace llmgate {
@@ -151,6 +153,64 @@ HttpResponse success(const ChatResponse& r, bool cached) {
     return json_response(200, body.dump());
 }
 
+// Safety step (3a). Looks at the text of the messages, never at who sent it.
+//   - Injection rules look at "user" messages only.
+//   - Personal data is looked for in "user" and "assistant" messages (chat history can hold it
+//     too). "system" messages are the operator's own text and are left alone.
+// What was found goes into `found_pii` / `found_rules` for the log line (numbers and rule
+// names only, never the text). Returns an error response if the request must be refused;
+// otherwise the messages in `chat` may have been rewritten. Nothing is changed on a refusal.
+std::optional<HttpResponse> apply_safety(ChatRequest& chat, const SafetyConfig& cfg,
+                                         long long& found_pii,
+                                         std::vector<std::string>& found_rules) {
+    if (cfg.injection != "off") {
+        for (const auto& m : chat.messages) {
+            if (m.role != "user") continue;
+            for (auto& rule : safety::detect_injection(m.content)) {
+                if (std::find(found_rules.begin(), found_rules.end(), rule) == found_rules.end()) {
+                    found_rules.push_back(std::move(rule));
+                }
+            }
+        }
+        if (!found_rules.empty() && cfg.injection == "block") {
+            return error_response(400, "prompt_rejected",
+                                  "the prompt looks like an attempt to override the model's "
+                                  "instructions and was rejected");
+        }
+    }
+
+    if (cfg.pii != "off") {
+        std::vector<std::string> redacted;  // one entry per message, same order
+        std::vector<std::string> kinds;     // which kinds were seen, for the error message
+        redacted.reserve(chat.messages.size());
+        for (const auto& m : chat.messages) {
+            if (m.role == "system") {
+                redacted.push_back(m.content);
+                continue;
+            }
+            safety::RedactResult r = safety::redact_pii(m.content);
+            found_pii += static_cast<long long>(r.count);
+            for (const auto& kv : r.by_kind) {
+                if (std::find(kinds.begin(), kinds.end(), kv.first) == kinds.end()) {
+                    kinds.push_back(kv.first);
+                }
+            }
+            redacted.push_back(std::move(r.text));
+        }
+        if (found_pii > 0 && cfg.pii == "block") {
+            std::string list;
+            for (const auto& k : kinds) list += (list.empty() ? "" : ", ") + k;
+            return error_response(400, "pii_detected",
+                                  "the prompt contains personal data (" + list +
+                                      "); remove it and try again");
+        }
+        for (std::size_t i = 0; i < chat.messages.size(); ++i) {
+            chat.messages[i].content = std::move(redacted[i]);
+        }
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 // Filled in by the producer of a streamed answer; read by handle() when it has ended.
@@ -227,6 +287,9 @@ void ChatHandler::finish(const std::string& request_id, int status,
         fields["latency_ms"] = std::round(ms * 1000.0) / 1000.0;
         fields["cache_hit"] = info.cache_hit;
         fields["provider"] = info.provider.empty() ? LogFields(nullptr) : LogFields(info.provider);
+        // Only when something was found, so ordinary lines stay as they were.
+        if (info.pii_redactions > 0) fields["pii_found"] = info.pii_redactions;
+        if (!info.injection_rules.empty()) fields["injection_rules"] = info.injection_rules;
         if (info.stream) {
             fields["stream"] = true;
             fields["outcome"] = info.stream->outcome;
@@ -268,6 +331,15 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
                                             std::to_string(seconds) + " second(s)");
         r.headers["retry-after"] = std::to_string(seconds);
         return r;
+    }
+
+    // 3a. Safety checks on the prompt. This runs before the budget estimate and the cache
+    //     key, so personal data never reaches the cache, the estimate or a provider.
+    if (safety_.pii != "off" || safety_.injection != "off") {
+        if (auto refused = apply_safety(parsed.chat, safety_, info.pii_redactions,
+                                        info.injection_rules)) {
+            return *refused;
+        }
     }
 
     // 3b. Daily token budget. Checked before the cache, so a key that has

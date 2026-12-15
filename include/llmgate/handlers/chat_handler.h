@@ -3,10 +3,12 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "llmgate/auth/key_store.h"
 #include "llmgate/budget/budget_tracker.h"
 #include "llmgate/cache/lru_cache.h"
+#include "llmgate/config/config.h"
 #include "llmgate/limiter/token_bucket.h"
 #include "llmgate/metrics/gateway_metrics.h"
 #include "llmgate/provider/router.h"
@@ -22,6 +24,9 @@ using ChatCache = LruCache<std::string, ChatResponse>;
 //   1. authenticate the API key            -> 401 unauthorized
 //   2. parse and validate the JSON body    -> 400 bad_request
 //   3. rate limit this key                 -> 429 rate_limited (+ retry-after)
+//   3a. safety checks (if enabled)         -> 400 pii_detected / prompt_rejected, or the
+//                                             prompt is changed: personal data is replaced by
+//                                             [EMAIL], [PHONE] ... before anything else sees it
 //   3b. daily token budget (if enabled)    -> 429 budget_exceeded (+ retry-after)
 //   4. look in the cache                   -> 200 (cached: true)
 //   5. ask the provider router            -> 200 (cached: false)
@@ -57,6 +62,10 @@ public:
     // writes one log line per request.
     HttpResponse handle(const HttpRequest& request);
 
+    // Turns the prompt safety checks on (they are off by default). Call it before the
+    // server starts: it is not safe to change while requests are being handled.
+    void set_safety(const SafetyConfig& safety) { safety_ = safety; }
+
 private:
     struct StreamResult;  // what a streamed answer turned out to be (defined in the .cpp)
 
@@ -66,6 +75,8 @@ private:
         std::string team;      // empty until the key is accepted
         bool cache_hit = false;
         std::string provider;  // who produced the answer (empty if nobody did)
+        long long pii_redactions = 0;               // how many pieces of personal data were found
+        std::vector<std::string> injection_rules;   // names of injection rules that matched
     };
 
     HttpResponse handle_impl(const HttpRequest& request, RequestInfo& info);
@@ -85,6 +96,7 @@ private:
     BudgetTracker* budget_;    // may be null: budgets are not enforced then
     GatewayMetrics* metrics_;  // may be null: nothing is measured then
     Logger* logger_;           // may be null: nothing is logged then
+    SafetyConfig safety_;      // all "off" unless set_safety() was called
 };
 
 }  // namespace llmgate
