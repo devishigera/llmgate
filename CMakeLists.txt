@@ -48,6 +48,7 @@ add_library(llmgate_core
   src/budget/wal.cpp
   src/server/http_parser.cpp
   src/server/epoll_server.cpp
+  src/safety/redactor.cpp
 )
 target_include_directories(llmgate_core PUBLIC include)
 target_compile_options(llmgate_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -82,6 +83,7 @@ add_executable(llmgate_tests
   tests/test_http_parser.cpp
   tests/test_epoll_server.cpp
   tests/test_streaming.cpp
+  tests/test_redactor.cpp
 )
 target_compile_definitions(llmgate_tests PRIVATE LLMGATE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(llmgate_tests PRIVATE llmgate_core httplib::httplib GTest::gtest_main Threads::Threads)
