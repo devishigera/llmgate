@@ -100,6 +100,23 @@ TEST(Summary, LatencyIgnoresFailedRequests) {
     EXPECT_DOUBLE_EQ(summarize(t).p95_ms, 10);
 }
 
+TEST(Summary, CachedAnswersAreCountedButNotTimedOrCostedTwice) {
+    Dataset ds = make_dataset();
+    TargetResult t;
+    Attempt fresh = answer("c1", "yes", 200, 10, ds);
+    Attempt hit = answer("c2", "yes", 1, 10, ds);
+    hit.cached = true;
+    t.attempts = {fresh, hit};
+    TargetSummary s = summarize(t);
+    EXPECT_EQ(s.answered, 2u);
+    EXPECT_EQ(s.passed, 2u);
+    EXPECT_EQ(s.cached, 1u);
+    EXPECT_EQ(s.tokens, 10);
+    EXPECT_DOUBLE_EQ(s.mean_ms, 200);
+    EXPECT_DOUBLE_EQ(s.p95_ms, 200);
+    EXPECT_EQ(s.providers.at("mock"), 2u);
+}
+
 TEST(Summary, EmptyTargetIsAllZeros) {
     TargetSummary s = summarize(TargetResult{});
     EXPECT_EQ(s.total, 0u);
@@ -117,7 +134,7 @@ TEST(Markdown, ContainsSummaryCaseTableAndFailures) {
     const std::string md = render_markdown(ds, {a});
     EXPECT_TRUE(mentions(md, "# Evaluation report: demo"));
     EXPECT_TRUE(mentions(md, "3 test case(s), 1 target(s)"));
-    EXPECT_TRUE(mentions(md, "| alpha | m1 | 1/3 | 33.3% | 1 |"));
+    EXPECT_TRUE(mentions(md, "| alpha | m1 | 1/3 | 33.3% | 1 | 0 |"));
     EXPECT_TRUE(mentions(md, "| `c1` | PASS |"));
     EXPECT_TRUE(mentions(md, "| `c2` | FAIL |"));
     EXPECT_TRUE(mentions(md, "| `c3` | ERR 429 |"));
@@ -192,6 +209,8 @@ TEST(Json, HasSummaryAndPerCaseResultsIncludingAnswers) {
     EXPECT_EQ(t["summary"]["total"], 2);
     EXPECT_EQ(t["summary"]["passed"], 1);
     EXPECT_EQ(t["summary"]["errors"], 1);
+    EXPECT_EQ(t["summary"]["cached"], 0);
+    EXPECT_EQ(t["results"][0]["cached"], false);
     EXPECT_EQ(t["summary"]["pass_rate"], 0.5);
     EXPECT_EQ(t["summary"]["providers"]["mock"], 1);
     EXPECT_EQ(t["results"][0]["case"], "c1");

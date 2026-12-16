@@ -20,9 +20,10 @@ struct Attempt {
     int http_status = 0;       // 0 = no HTTP response at all (could not connect, timed out)
     std::string error_code;    // the gateway's error code when not answered, for example "rate_limited"
     std::string provider;      // who answered, as reported by the gateway
+    bool cached = false;       // the gateway served it from its cache (no model was called)
     std::string answer;
     double latency_ms = 0;
-    long long tokens = 0;      // total tokens the provider reported
+    long long tokens = 0;      // total tokens the provider reported (for a cached answer: of the original call)
     CaseScore score;           // only meaningful when answered
 
     bool passed() const { return answered && score.passed; }
@@ -41,11 +42,12 @@ struct TargetSummary {
     std::size_t answered = 0;
     std::size_t passed = 0;
     std::size_t errors = 0;   // total - answered
+    std::size_t cached = 0;   // answers that came from the gateway's cache
     double pass_rate = 0;     // passed / total, from 0 to 1; errors count as failures
-    double mean_ms = 0;       // latency numbers cover answered requests only
+    double mean_ms = 0;       // latency numbers cover fresh answers only (not errors, not cache hits)
     double p50_ms = 0;
     double p95_ms = 0;
-    long long tokens = 0;
+    long long tokens = 0;     // tokens actually spent: fresh answers only
     std::map<std::string, std::size_t> providers;  // answers per provider
 };
 

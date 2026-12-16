@@ -144,3 +144,9 @@ TEST(Dataset, MissingFileGivesClearError) {
         EXPECT_TRUE(mentions(e.what(), "dataset:"));
     }
 }
+
+TEST(Dataset, TheSampleDatasetIsValid) {
+    Dataset ds = load_dataset_from_file(std::string(LLMGATE_SOURCE_DIR) + "/eval/datasets/smoke.json");
+    EXPECT_EQ(ds.name, "smoke");
+    EXPECT_GE(ds.cases.size(), 5u);
+}

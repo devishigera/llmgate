@@ -85,10 +85,14 @@ TargetSummary summarize(const TargetResult& target) {
         if (!a.answered) continue;
         ++s.answered;
         if (a.score.passed) ++s.passed;
+        if (!a.provider.empty()) ++s.providers[a.provider];
+        if (a.cached) {
+            ++s.cached;  // answered by the cache: no model call, so no honest latency or token cost
+            continue;
+        }
         s.tokens += a.tokens;
         latencies.push_back(a.latency_ms);
         sum += a.latency_ms;
-        if (!a.provider.empty()) ++s.providers[a.provider];
     }
     s.errors = s.total - s.answered;
     s.pass_rate = s.total == 0 ? 0 : static_cast<double>(s.passed) / static_cast<double>(s.total);
@@ -102,15 +106,17 @@ std::string render_markdown(const Dataset& dataset, const std::vector<TargetResu
     std::ostringstream out;
     out << "# Evaluation report: " << cell(dataset.name) << "\n\n";
     out << dataset.cases.size() << " test case(s), " << targets.size() << " target(s). "
-        << "A case passes only if every check passes. A request that got no answer counts as a failure.\n\n";
+        << "A case passes only if every check passes. A request that got no answer counts as a failure. "
+        << "Latency and tokens count fresh answers only: answers served from the gateway's cache are "
+        << "counted in the Cached column.\n\n";
 
     std::vector<TargetSummary> summaries;
     summaries.reserve(targets.size());
     for (const auto& t : targets) summaries.push_back(summarize(t));
 
     out << "## Summary\n\n";
-    out << "| Target | Model | Passed | Pass rate | Errors | Mean ms | p50 ms | p95 ms | Tokens | Answered by |\n";
-    out << "|---|---|---|---|---|---|---|---|---|---|\n";
+    out << "| Target | Model | Passed | Pass rate | Errors | Cached | Mean ms | p50 ms | p95 ms | Tokens | Answered by |\n";
+    out << "|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (const TargetSummary& s : summaries) {
         std::string by;
         for (const auto& kv : s.providers) {
@@ -118,7 +124,7 @@ std::string render_markdown(const Dataset& dataset, const std::vector<TargetResu
             by += kv.first + " (" + std::to_string(kv.second) + ")";
         }
         out << "| " << cell(s.name) << " | " << cell(s.model) << " | " << s.passed << "/" << s.total << " | "
-            << percent(s.pass_rate) << " | " << s.errors << " | " << fixed(s.mean_ms, 0) << " | "
+            << percent(s.pass_rate) << " | " << s.errors << " | " << s.cached << " | " << fixed(s.mean_ms, 0) << " | "
             << fixed(s.p50_ms, 0) << " | " << fixed(s.p95_ms, 0) << " | " << s.tokens << " | "
             << (by.empty() ? "-" : cell(by)) << " |\n";
     }
@@ -185,6 +191,7 @@ std::string render_json(const Dataset& dataset, const std::vector<TargetResult>&
                              {"answered", s.answered},
                              {"passed", s.passed},
                              {"errors", s.errors},
+                             {"cached", s.cached},
                              {"pass_rate", round3(s.pass_rate)},
                              {"mean_ms", round3(s.mean_ms)},
                              {"p50_ms", round3(s.p50_ms)},
@@ -199,6 +206,7 @@ std::string render_json(const Dataset& dataset, const std::vector<TargetResult>&
             r["http_status"] = a.http_status;
             r["error_code"] = a.error_code;
             r["provider"] = a.provider;
+            r["cached"] = a.cached;
             r["passed"] = a.passed();
             r["latency_ms"] = round3(a.latency_ms);
             r["tokens"] = a.tokens;
