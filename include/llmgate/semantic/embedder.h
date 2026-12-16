@@ -4,21 +4,36 @@
 // use a fake one.
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 
 #include "llmgate/semantic/vector.h"
 
 namespace llmgate::semantic {
 
+// Thrown by an embedder that could not produce a vector (the model server is down, slow, or answered
+// with something unusable). transient() is true when trying again later could work.
+class EmbedError : public std::runtime_error {
+public:
+    explicit EmbedError(const std::string& message, bool transient = true)
+        : std::runtime_error(message), transient_(transient) {}
+    bool transient() const { return transient_; }
+
+private:
+    bool transient_;
+};
+
 class Embedder {
 public:
     virtual ~Embedder() = default;
 
-    // May return an all-zero vector for a text it cannot represent (for example one with no words);
-    // callers must handle that (the index refuses zero vectors). Real embedders may throw
-    // std::runtime_error when the model cannot be reached.
+    // A text the embedder cannot represent (for example one with no words) gives an unusable vector:
+    // all zeros, or empty. Callers must check for that (the index refuses zero vectors).
+    // Embedders that talk to a model throw EmbedError when it cannot be reached.
     virtual Embedding embed(const std::string& text) const = 0;
 
+    // The size of the vectors, or 0 if it is not known yet (an embedder that asks a model learns it
+    // from the first answer).
     virtual std::size_t dimensions() const = 0;
 
     // A short label for logs, for example "hashing-256".
