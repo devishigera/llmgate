@@ -52,6 +52,9 @@ add_library(llmgate_core
   src/eval/dataset.cpp
   src/eval/scoring.cpp
   src/eval/report.cpp
+  src/eval/runner.cpp
+  src/eval/http_sender.cpp
+  src/eval/cli.cpp
 )
 target_include_directories(llmgate_core PUBLIC include)
 target_compile_options(llmgate_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -61,6 +64,10 @@ target_link_libraries(llmgate_core PRIVATE httplib::httplib Threads::Threads)
 add_executable(llmgate src/main.cpp)
 target_compile_options(llmgate PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(llmgate PRIVATE llmgate_core httplib::httplib Threads::Threads)
+
+add_executable(llmgate_eval src/eval_main.cpp)
+target_compile_options(llmgate_eval PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(llmgate_eval PRIVATE llmgate_core Threads::Threads)
 
 enable_testing()
 add_executable(llmgate_tests
@@ -92,6 +99,9 @@ add_executable(llmgate_tests
   tests/test_eval_dataset.cpp
   tests/test_eval_scoring.cpp
   tests/test_eval_report.cpp
+  tests/test_eval_runner.cpp
+  tests/test_eval_cli.cpp
+  tests/test_eval_http.cpp
 )
 target_compile_definitions(llmgate_tests PRIVATE LLMGATE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(llmgate_tests PRIVATE llmgate_core httplib::httplib GTest::gtest_main Threads::Threads)
