@@ -55,6 +55,9 @@ add_library(llmgate_core
   src/eval/runner.cpp
   src/eval/http_sender.cpp
   src/eval/cli.cpp
+  src/semantic/vector.cpp
+  src/semantic/vector_index.cpp
+  src/semantic/embedder.cpp
 )
 target_include_directories(llmgate_core PUBLIC include)
 target_compile_options(llmgate_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -102,6 +105,9 @@ add_executable(llmgate_tests
   tests/test_eval_runner.cpp
   tests/test_eval_cli.cpp
   tests/test_eval_http.cpp
+  tests/test_semantic_vector.cpp
+  tests/test_vector_index.cpp
+  tests/test_embedder.cpp
 )
 target_compile_definitions(llmgate_tests PRIVATE LLMGATE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(llmgate_tests PRIVATE llmgate_core httplib::httplib GTest::gtest_main Threads::Threads)
