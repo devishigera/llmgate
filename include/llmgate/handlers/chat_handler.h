@@ -2,12 +2,14 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "llmgate/auth/key_store.h"
 #include "llmgate/budget/budget_tracker.h"
 #include "llmgate/cache/lru_cache.h"
+#include "llmgate/cache/semantic_cache.h"
 #include "llmgate/config/config.h"
 #include "llmgate/limiter/token_bucket.h"
 #include "llmgate/metrics/gateway_metrics.h"
@@ -29,6 +31,8 @@ using ChatCache = LruCache<std::string, ChatResponse>;
 //                                             [EMAIL], [PHONE] ... before anything else sees it
 //   3b. daily token budget (if enabled)    -> 429 budget_exceeded (+ retry-after)
 //   4. look in the cache                   -> 200 (cached: true)
+//   4b. semantic cache (if enabled): for a single question, an earlier answer to a question that
+//       means the same                     -> 200 (cached: true)
 //   5. ask the provider router            -> 200 (cached: false)
 //        (circuit breaker, retry and failover happen inside the router)
 //                                             502 provider_unavailable (none could be tried)
@@ -66,6 +70,10 @@ public:
     // server starts: it is not safe to change while requests are being handled.
     void set_safety(const SafetyConfig& safety) { safety_ = safety; }
 
+    // Turns on the semantic cache (off by default); `cache` must outlive the handler. Call it before
+    // the server starts. See SemanticCache and docs/semantic-cache.md.
+    void set_semantic_cache(SemanticCache* cache) { semantic_ = cache; }
+
 private:
     struct StreamResult;  // what a streamed answer turned out to be (defined in the .cpp)
 
@@ -75,15 +83,23 @@ private:
         std::string team;      // empty until the key is accepted
         bool cache_hit = false;
         std::string provider;  // who produced the answer (empty if nobody did)
+        bool semantic_hit = false;                  // the answer came from the semantic cache
         long long pii_redactions = 0;               // how many pieces of personal data were found
         std::vector<std::string> injection_rules;   // names of injection rules that matched
+    };
+
+    // What is needed to remember an answer in the semantic cache after the provider has given it.
+    struct SemanticSlot {
+        std::string scope;
+        semantic::Embedding vector;
     };
 
     HttpResponse handle_impl(const HttpRequest& request, RequestInfo& info);
     // The two ways a streaming request is answered (see the comment on the class).
     HttpResponse stream_cached(const ChatResponse& hit, RequestInfo& info);
     HttpResponse stream_from_provider(const ChatRequest& chat, const KeyConfig& key,
-                                      const std::string& cache_key, RequestInfo& info);
+                                      const std::string& cache_key,
+                                      std::optional<SemanticSlot> slot, RequestInfo& info);
     // Metrics and the log line, once the outcome is known (for a stream: when it has ended).
     void finish(const std::string& request_id, int status,
                 std::chrono::steady_clock::time_point started, TimePoint metrics_started,
@@ -97,6 +113,7 @@ private:
     GatewayMetrics* metrics_;  // may be null: nothing is measured then
     Logger* logger_;           // may be null: nothing is logged then
     SafetyConfig safety_;      // all "off" unless set_safety() was called
+    SemanticCache* semantic_ = nullptr;  // null: no semantic cache
 };
 
 }  // namespace llmgate

@@ -7,6 +7,7 @@
 #include "llmgate/auth/key_store.h"
 #include "llmgate/budget/budget_tracker.h"
 #include "llmgate/budget/wal.h"
+#include "llmgate/cache/semantic_cache.h"
 #include "llmgate/config/config.h"
 #include "llmgate/handlers/chat_handler.h"
 #include "llmgate/handlers/usage_handler.h"
@@ -68,6 +69,7 @@ private:
     ProviderRouter providers_;
     std::unique_ptr<WriteAheadLog> wal_;  // declared before budget_: outlives it
     BudgetTracker budget_;
+    std::unique_ptr<SemanticCache> semantic_;  // null unless configured; declared before chat_, which uses it
     std::unique_ptr<ChatHandler> chat_;
     std::unique_ptr<UsageHandler> usage_;
     Router router_;

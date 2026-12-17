@@ -74,6 +74,23 @@ struct SafetyConfig {
     std::string injection = "off";
 };
 
+// Reuses an earlier answer when a new question means the same thing (see docs/semantic-cache.md).
+//   embedder:   "ollama" (a real embedding model, needs Ollama running) or "hashing" (no model: matches
+//               questions that use the same words, not the same meaning).
+//   threshold:  how similar two questions must be, from just above 0 to 1 (cosine similarity).
+//   Only single-question requests (an optional system message and one user message) use it.
+struct SemanticCacheConfig {
+    bool enabled = false;
+    std::string embedder = "ollama";
+    std::string url = "http://localhost:11434";   // ollama only
+    std::string model = "nomic-embed-text";       // ollama only
+    int timeout_ms = 2000;                        // ollama only: embedding is on the path of every request
+    int dimensions = 256;                         // hashing only
+    double threshold = 0.92;
+    std::size_t capacity = 1000;
+    int ttl_seconds = 600;
+};
+
 struct Config {
     std::string listen_host = "0.0.0.0";
     int listen_port = 8080;
@@ -83,6 +100,7 @@ struct Config {
     WalConfig wal;
     ServerConfig server;
     SafetyConfig safety;
+    SemanticCacheConfig semantic_cache;
     std::vector<ProviderConfig> providers;
     std::vector<KeyConfig> keys;
 };

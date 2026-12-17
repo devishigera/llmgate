@@ -14,6 +14,7 @@ namespace llmgate {
 //   llmgate_requests_total{status}                requests to /v1/chat, by HTTP status
 //   llmgate_request_duration_seconds              how long /v1/chat requests took
 //   llmgate_cache_hits_total / _misses_total      answered from the cache or not
+//   llmgate_semantic_cache_total{result}          semantic cache lookups: hit, miss, or skipped (no vector could be made)
 //   llmgate_rate_limited_total                    requests refused with 429 rate_limited
 //   llmgate_budget_rejected_total                 requests refused with 429 budget_exceeded
 //   llmgate_provider_duration_seconds{provider}   how long calls to each provider took
@@ -42,6 +43,8 @@ public:
     void request_finished(int status, double seconds);
     void cache_hit() { cache_hits_.inc(); }
     void cache_miss() { cache_misses_.inc(); }
+    // result is "hit", "miss" or "skipped" (fixed values, never request data).
+    void semantic_lookup(const std::string& result);
     void rate_limited() { rate_limited_.inc(); }
     void budget_rejected() { budget_rejected_.inc(); }
     void failover() { failovers_.inc(); }
