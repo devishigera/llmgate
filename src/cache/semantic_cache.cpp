@@ -49,7 +49,8 @@ SemanticCache::SemanticCache(std::unique_ptr<semantic::Embedder> embedder, Seman
     }
 }
 
-std::optional<semantic::Embedding> SemanticCache::embed(const std::string& text) {
+std::optional<semantic::Embedding> SemanticCache::embed(const std::string& text, std::string* problem) {
+    if (problem != nullptr) problem->clear();
     if (blank(text)) return std::nullopt;
 
     {
@@ -67,7 +68,8 @@ std::optional<semantic::Embedding> SemanticCache::embed(const std::string& text)
         semantic::Embedding v = embedder_->embed(text);  // slow: no lock held
         if (!usable(v)) return std::nullopt;             // no words in it: not a failure
         return v;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        if (problem != nullptr) *problem = e.what();
         std::lock_guard<std::mutex> lock(mutex_);
         ++stats_.embed_errors;
         embed_disabled_ = true;

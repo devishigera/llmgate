@@ -39,7 +39,7 @@ It is **off by default**.
 | `enabled` | `false` | turn the feature on |
 | `embedder` | `"ollama"` | `"ollama"` (a real embedding model) or `"hashing"` (no model, see below) |
 | `url`, `model` | `http://localhost:11434`, `nomic-embed-text` | the Ollama server and model (ollama only). Run `ollama pull nomic-embed-text` first |
-| `timeout_ms` | `2000` | longest wait for an embedding (ollama only) |
+| `timeout_ms` | `10000` | longest wait for an embedding (ollama only). Ollama loads the model on first use (and again after it has been idle for about 5 minutes), which can take several seconds |
 | `dimensions` | `256` | vector size (hashing only) |
 | `threshold` | `0.92` | how similar two questions must be: above 0, at most 1. Higher = stricter |
 | `capacity` | `1000` | most answers kept, over all teams; the oldest are dropped first |
@@ -69,12 +69,19 @@ The semantic cache never makes a request fail. If the embedding cannot be made (
 or answers nonsense) the request simply goes to the normal path. After a failure the gateway does not
 call the embedding model again for 30 seconds, so a dead model costs one timeout, not one per request.
 
+If the metric shows many `error` or `skipped` results, look for the `semantic_embed_failed` log line. The
+usual cause is Ollama loading the model for the first time: raise `timeout_ms`, or keep the model loaded
+with `OLLAMA_KEEP_ALIVE` (for example `OLLAMA_KEEP_ALIVE=1h ollama serve`).
+
 ## What you can see
 
 * Response: `"cached": true`, as for any cache hit. The `provider` is the one that gave the original answer.
 * Log line: `"semantic_hit": true` (only when the answer came from this cache). The question text is never logged.
-* Metrics: `llmgate_semantic_cache_total{result="hit|miss|skipped"}` (`skipped` = no vector could be
-  made), and a semantic hit also counts in `llmgate_cache_hits_total`.
+* Metrics: `llmgate_semantic_cache_total{result="hit|miss|error|skipped"}`. `error` = the embedding model
+  failed on this request; `skipped` = no embedding was tried (the 30 s pause after a failure, or text
+  with nothing to embed). A semantic hit also counts in `llmgate_cache_hits_total`.
+* Log: when the embedding model fails, one warning line `semantic_embed_failed` with a `reason`
+  (for example `embedding timed out after 10000 ms`), at most once per pause. The question text is never logged.
 * Startup: a `config: semantic_cache ...` line and a `semantic cache on (...)` note.
 
 ## Choosing the threshold

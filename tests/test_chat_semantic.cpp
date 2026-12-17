@@ -303,13 +303,15 @@ TEST(ChatSemantic, MetricsCountHitsMissesAndSkips) {
     env.ask(kCapitalAgain);  // hit
     env.ask(kBread);         // miss
     env.embedder->failing = true;
-    env.ask("something new and different");  // skipped
+    env.ask("something new and different");  // error
+    env.ask("another new question");         // skipped: the embedder is resting
     const std::string page = env.metrics.render();
     EXPECT_NE(page.find("llmgate_semantic_cache_total{result=\"hit\"} 1\n"), std::string::npos) << page;
     EXPECT_NE(page.find("llmgate_semantic_cache_total{result=\"miss\"} 2\n"), std::string::npos) << page;
+    EXPECT_NE(page.find("llmgate_semantic_cache_total{result=\"error\"} 1\n"), std::string::npos) << page;
     EXPECT_NE(page.find("llmgate_semantic_cache_total{result=\"skipped\"} 1\n"), std::string::npos) << page;
     EXPECT_NE(page.find("llmgate_cache_hits_total 1\n"), std::string::npos) << page;
-    EXPECT_NE(page.find("llmgate_cache_misses_total 3\n"), std::string::npos) << page;
+    EXPECT_NE(page.find("llmgate_cache_misses_total 4\n"), std::string::npos) << page;
 }
 
 TEST(ChatSemantic, AStreamedRequestGetsAParaphraseReplayed) {
@@ -344,4 +346,17 @@ TEST(ChatSemantic, ARefusedRequestNeverReachesTheEmbedder) {
     env.handler.set_safety(s);
     EXPECT_EQ(env.ask("mail jane@example.com").status, 400);
     EXPECT_EQ(env.embedder->asked_count(), 0u);
+}
+
+TEST(ChatSemantic, AFailedEmbeddingIsLoggedOnceWithItsReasonButNeverTheQuestion) {
+    Env env;
+    env.embedder->failing = true;
+    env.ask("a question nobody should see in the log");
+    env.ask("a second question");  // during the rest: nothing new to say
+    const std::string log = env.log_out.str();
+    const std::size_t first = log.find("semantic_embed_failed");
+    ASSERT_NE(first, std::string::npos) << log;
+    EXPECT_EQ(log.find("semantic_embed_failed", first + 1), std::string::npos) << log;
+    EXPECT_NE(log.find("model is down"), std::string::npos) << log;
+    EXPECT_EQ(log.find("nobody should see"), std::string::npos) << log;
 }

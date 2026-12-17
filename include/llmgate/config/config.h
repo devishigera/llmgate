@@ -84,7 +84,7 @@ struct SemanticCacheConfig {
     std::string embedder = "ollama";
     std::string url = "http://localhost:11434";   // ollama only
     std::string model = "nomic-embed-text";       // ollama only
-    int timeout_ms = 2000;                        // ollama only: embedding is on the path of every request
+    int timeout_ms = 10000;                       // ollama only: the first call after a pause waits for the model to load
     int dimensions = 256;                         // hashing only
     double threshold = 0.92;
     std::size_t capacity = 1000;

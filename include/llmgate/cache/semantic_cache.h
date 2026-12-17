@@ -58,7 +58,10 @@ public:
 
     // The vector for `text`, or nothing when it cannot be had: the text is blank or has no usable
     // vector, the embedder failed, or a cooldown after an earlier failure is running.
-    std::optional<semantic::Embedding> embed(const std::string& text);
+    // If `problem` is given it is set to the embedder's error message when (and only when) the
+    // embedder itself failed on this call, and cleared otherwise, so the caller can log it. The
+    // message never contains the text.
+    std::optional<semantic::Embedding> embed(const std::string& text, std::string* problem = nullptr);
 
     // The newest-stored answer among the closest earlier questions in `scope` that is similar enough
     // and not expired. Nothing if the vector has the wrong size or is unusable.
