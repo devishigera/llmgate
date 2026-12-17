@@ -5,6 +5,8 @@
 #include "llmgate/health.h"
 #include "llmgate/provider/mock.h"
 #include "llmgate/provider/ollama.h"
+#include "llmgate/semantic/embedder.h"
+#include "llmgate/semantic/ollama_embedder.h"
 
 namespace llmgate {
 
@@ -26,6 +28,26 @@ std::unique_ptr<Provider> make_provider(const ProviderConfig& p) {
     return nullptr;
 }
 
+// The semantic cache a config describes, or null when it is off.
+std::unique_ptr<SemanticCache> make_semantic_cache(const SemanticCacheConfig& c, const Clock& clock) {
+    if (!c.enabled) return nullptr;
+    std::unique_ptr<semantic::Embedder> embedder;
+    if (c.embedder == "ollama") {
+        semantic::OllamaEmbedderOptions o;
+        o.url = c.url;
+        o.model = c.model;
+        o.timeout_ms = c.timeout_ms;
+        embedder = std::make_unique<semantic::OllamaEmbedder>(o);
+    } else {
+        embedder = std::make_unique<semantic::HashingEmbedder>(static_cast<std::size_t>(c.dimensions));
+    }
+    SemanticCacheOptions options;
+    options.threshold = static_cast<float>(c.threshold);
+    options.capacity = c.capacity;
+    options.ttl = std::chrono::seconds(c.ttl_seconds);
+    return std::make_unique<SemanticCache>(std::move(embedder), options, clock);
+}
+
 }  // namespace
 
 App::App(const Config& config, const Clock& clock, WallClock wall_clock, Sleeper sleeper,
@@ -35,7 +57,8 @@ App::App(const Config& config, const Clock& clock, WallClock wall_clock, Sleeper
       cache_(config.cache.capacity, std::chrono::seconds(config.cache.ttl_seconds), clock),
       metrics_(clock),
       providers_(RetryPolicy{}, std::move(sleeper), clock),
-      budget_(std::move(wall_clock)) {
+      budget_(std::move(wall_clock)),
+      semantic_(make_semantic_cache(config.semantic_cache, clock)) {
     router_.add("GET", "/health", [](const HttpRequest&) {
         return json_response(200, health_json());
     });
@@ -117,6 +140,10 @@ App::App(const Config& config, const Clock& clock, WallClock wall_clock, Sleeper
     chat_ = std::make_unique<ChatHandler>(keys_, limiter_, cache_, providers_, &budget_,
                                           &metrics_, logger);
     chat_->set_safety(config.safety);
+    if (semantic_) {
+        chat_->set_semantic_cache(semantic_.get());
+        notes_.push_back("semantic cache on (" + semantic_->embedder_name() + ")");
+    }
     router_.add("POST", "/v1/chat", [this](const HttpRequest& request) {
         return chat_->handle(request);
     });

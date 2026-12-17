@@ -97,6 +97,26 @@ std::string cache_key(const std::string& team, const ChatRequest& chat) {
                       std::to_string(chat.max_tokens));
 }
 
+// The semantic cache only handles a single question: an optional system message and one user
+// message. (A longer conversation depends on its whole history, which "similar" cannot judge.)
+// On success `scope` holds everything that must be identical for two answers to be
+// interchangeable, and `text` the user's question. By now the text has been through the safety
+// step, so personal data in it is already replaced.
+bool semantic_input(const std::string& team, const ChatRequest& chat, std::string& scope,
+                    std::string& text) {
+    const auto& m = chat.messages;
+    std::string system;
+    if (m.size() == 2 && m[0].role == "system" && m[1].role == "user") {
+        system = m[0].content;
+    } else if (!(m.size() == 1 && m[0].role == "user")) {
+        return false;
+    }
+    text = m.back().content;
+    scope = sha256_hex("semantic\n" + team + "\n" + chat.model + "\n" + std::to_string(chat.max_tokens) +
+                       "\n" + sha256_hex(system));
+    return true;
+}
+
 // A cheap guess made before the call: about 4 characters per token, at least 1.
 // After the call we record the real number from the provider instead.
 long long estimate_request_tokens(const ChatRequest& chat) {
@@ -288,6 +308,7 @@ void ChatHandler::finish(const std::string& request_id, int status,
         fields["cache_hit"] = info.cache_hit;
         fields["provider"] = info.provider.empty() ? LogFields(nullptr) : LogFields(info.provider);
         // Only when something was found, so ordinary lines stay as they were.
+        if (info.semantic_hit) fields["semantic_hit"] = true;
         if (info.pii_redactions > 0) fields["pii_found"] = info.pii_redactions;
         if (!info.injection_rules.empty()) fields["injection_rules"] = info.injection_rules;
         if (info.stream) {
@@ -365,9 +386,38 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
         if (parsed.stream) return stream_cached(*hit, info);
         return success(*hit, /*cached=*/true);
     }
+
+    // 4b. Semantic cache: an earlier answer to a question that means the same. Any trouble with
+    //     it (the embedding model is down, slow or confused) just means "not found": it never
+    //     fails or delays the request beyond the embedder's own time limit.
+    std::optional<SemanticSlot> slot;
+    if (semantic_ != nullptr) {
+        SemanticSlot s;
+        std::string text;
+        if (semantic_input(key->team, parsed.chat, s.scope, text)) {
+            if (auto vector = semantic_->embed(text)) {
+                s.vector = std::move(*vector);
+                if (auto hit = semantic_->find(s.scope, s.vector)) {
+                    info.cache_hit = true;
+                    info.semantic_hit = true;
+                    info.provider = hit->provider;
+                    if (metrics_ != nullptr) {
+                        metrics_->cache_hit();
+                        metrics_->semantic_lookup("hit");
+                    }
+                    if (parsed.stream) return stream_cached(*hit, info);
+                    return success(*hit, /*cached=*/true);
+                }
+                if (metrics_ != nullptr) metrics_->semantic_lookup("miss");
+                slot = std::move(s);
+            } else if (metrics_ != nullptr) {
+                metrics_->semantic_lookup("skipped");
+            }
+        }
+    }
     if (metrics_ != nullptr) metrics_->cache_miss();
 
-    if (parsed.stream) return stream_from_provider(parsed.chat, *key, ckey, info);
+    if (parsed.stream) return stream_from_provider(parsed.chat, *key, ckey, std::move(slot), info);
 
     // 5. Providers. The router skips providers whose circuit breaker is open,
     //    retries transient failures and fails over to the next provider.
@@ -376,6 +426,7 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
         if (budget_ != nullptr) budget_->record(key->key_sha256, response.usage.total());
         if (metrics_ != nullptr) metrics_->tokens(key->team, response.usage.total());
         cache_.put(ckey, response);
+        if (slot) semantic_->put(slot->scope, slot->vector, response);
         info.provider = response.provider;
         return success(response, /*cached=*/false);
     } catch (const NoProviderAvailable&) {
@@ -414,7 +465,8 @@ HttpResponse ChatHandler::stream_cached(const ChatResponse& hit, RequestInfo& in
 }
 
 HttpResponse ChatHandler::stream_from_provider(const ChatRequest& chat, const KeyConfig& key,
-                                               const std::string& ckey, RequestInfo& info) {
+                                               const std::string& ckey,
+                                               std::optional<SemanticSlot> slot, RequestInfo& info) {
     auto result = std::make_shared<StreamResult>();
     info.stream = result;
 
@@ -424,7 +476,8 @@ HttpResponse ChatHandler::stream_from_provider(const ChatRequest& chat, const Ke
     const auto begun_steady = std::chrono::steady_clock::now();
 
     HttpResponse response = sse_response();
-    response.stream = [this, chat, team, key_hash, ckey, result, begun_steady](StreamWriter& writer) {
+    response.stream = [this, chat, team, key_hash, ckey, slot = std::move(slot), result,
+                       begun_steady](StreamWriter& writer) {
         if (!writer.write(": stream\n\n")) {
             result->outcome = "cancelled";
             result->status = 499;
@@ -461,6 +514,7 @@ HttpResponse ChatHandler::stream_from_provider(const ChatRequest& chat, const Ke
             if (budget_ != nullptr) budget_->record(key_hash, answer.usage.total());
             if (metrics_ != nullptr) metrics_->tokens(team, answer.usage.total());
             cache_.put(ckey, answer);
+            if (slot) semantic_->put(slot->scope, slot->vector, answer);
             result->provider = answer.provider;
             if (!writer.write(sse_event("done", done_data(answer, /*cached=*/false)))) {
                 result->outcome = "cancelled";  // left at the very end: the answer was complete and is cached

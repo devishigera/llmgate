@@ -39,6 +39,12 @@ void GatewayMetrics::stream_finished(const std::string& outcome) {
         .inc();
 }
 
+void GatewayMetrics::semantic_lookup(const std::string& result) {
+    registry_.counter("llmgate_semantic_cache_total", "Semantic cache lookups by result",
+                      label("result", result))
+        .inc();
+}
+
 void GatewayMetrics::provider_call(const std::string& provider, double seconds, bool ok) {
     const std::string provider_label = label("provider", provider);
     registry_.histogram("llmgate_provider_duration_seconds",

@@ -194,6 +194,49 @@ void parse_safety(const json& v, Config& cfg) {
     }
 }
 
+void parse_semantic_cache(const json& v, Config& cfg) {
+    expect_object(v, "semantic_cache");
+    reject_unknown(v, {"enabled", "embedder", "url", "model", "timeout_ms", "dimensions", "threshold",
+                       "capacity", "ttl_seconds"}, "semantic_cache");
+    SemanticCacheConfig& c = cfg.semantic_cache;
+    if (const json* x = find(v, "enabled")) {
+        if (!x->is_boolean()) fail("semantic_cache.enabled must be true or false");
+        c.enabled = x->get<bool>();
+    }
+    if (const json* x = find(v, "embedder")) {
+        c.embedder = as_string(*x, "semantic_cache.embedder");
+        if (c.embedder != "ollama" && c.embedder != "hashing") {
+            fail("semantic_cache.embedder must be \"ollama\" or \"hashing\"");
+        }
+    }
+    if (const json* x = find(v, "url")) c.url = as_string(*x, "semantic_cache.url");
+    if (const json* x = find(v, "model")) {
+        c.model = as_string(*x, "semantic_cache.model");
+        if (c.model.empty()) fail("semantic_cache.model must not be empty");
+    }
+    if (const json* x = find(v, "timeout_ms")) {
+        c.timeout_ms = static_cast<int>(int_in_range(*x, "semantic_cache.timeout_ms", 1, 60000));
+    }
+    if (const json* x = find(v, "dimensions")) {
+        c.dimensions = static_cast<int>(int_in_range(*x, "semantic_cache.dimensions", 8, 4096));
+    }
+    if (const json* x = find(v, "threshold")) {
+        c.threshold = as_number(*x, "semantic_cache.threshold");
+        if (!(c.threshold > 0.0 && c.threshold <= 1.0)) {
+            fail("semantic_cache.threshold must be above 0 and at most 1");
+        }
+    }
+    if (const json* x = find(v, "capacity")) {
+        c.capacity = static_cast<std::size_t>(int_in_range(*x, "semantic_cache.capacity", 1, 1000000));
+    }
+    if (const json* x = find(v, "ttl_seconds")) {
+        c.ttl_seconds = static_cast<int>(int_in_range(*x, "semantic_cache.ttl_seconds", 1, 31536000));
+    }
+    if (c.enabled && c.embedder == "ollama" && c.url.rfind("http://", 0) != 0) {
+        fail("semantic_cache.url must start with \"http://\" (https is not supported yet)");
+    }
+}
+
 void parse_providers(const json& v, Config& cfg) {
     expect_array(v, "providers");
     const json& arr = v;
@@ -295,7 +338,7 @@ void parse_keys(const json& v, Config& cfg) {
 Config parse_config(const json& root) {
     if (!root.is_object()) fail("the top level must be a JSON object { ... }");
     reject_unknown(root, {"listen", "max_body_bytes", "cache", "providers",
-                          "circuit_breaker", "wal", "server", "safety", "keys"}, "");
+                          "circuit_breaker", "wal", "server", "safety", "semantic_cache", "keys"}, "");
 
     Config cfg;
     if (const json* x = find(root, "listen")) parse_listen(as_string(*x, "listen"), cfg);
@@ -308,6 +351,7 @@ Config parse_config(const json& root) {
     if (const json* x = find(root, "wal")) parse_wal(*x, cfg);
     if (const json* x = find(root, "server")) parse_server(*x, cfg);
     if (const json* x = find(root, "safety")) parse_safety(*x, cfg);
+    if (const json* x = find(root, "semantic_cache")) parse_semantic_cache(*x, cfg);
     parse_providers(require(root, "providers", ""), cfg);
     parse_keys(require(root, "keys", ""), cfg);
     return cfg;
@@ -359,6 +403,12 @@ std::string describe(const Config& c) {
     out << "\n";
     if (c.safety.pii != "off" || c.safety.injection != "off") {
         out << "config: safety pii=" << c.safety.pii << " injection=" << c.safety.injection << "\n";
+    }
+    if (c.semantic_cache.enabled) {
+        const SemanticCacheConfig& sc = c.semantic_cache;
+        out << "config: semantic_cache embedder=" << sc.embedder;
+        if (sc.embedder == "ollama") out << " model=" << sc.model;
+        out << " threshold=" << sc.threshold << " capacity=" << sc.capacity << " ttl=" << sc.ttl_seconds << "s\n";
     }
     if (!c.wal.path.empty()) {
         out << "config: wal path=" << c.wal.path << " fsync=" << c.wal.fsync;

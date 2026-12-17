@@ -112,6 +112,8 @@ add_executable(llmgate_tests
   tests/test_embedder.cpp
   tests/test_ollama_embedder.cpp
   tests/test_semantic_cache.cpp
+  tests/test_chat_semantic.cpp
+  tests/test_config_semantic.cpp
 )
 target_compile_definitions(llmgate_tests PRIVATE LLMGATE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(llmgate_tests PRIVATE llmgate_core httplib::httplib GTest::gtest_main Threads::Threads)
