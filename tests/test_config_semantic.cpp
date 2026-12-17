@@ -37,7 +37,7 @@ TEST(ConfigSemantic, IsOffByDefault) {
     EXPECT_DOUBLE_EQ(c.semantic_cache.threshold, 0.92);
     EXPECT_EQ(c.semantic_cache.capacity, 1000u);
     EXPECT_EQ(c.semantic_cache.ttl_seconds, 600);
-    EXPECT_EQ(c.semantic_cache.timeout_ms, 2000);
+    EXPECT_EQ(c.semantic_cache.timeout_ms, 10000);
 }
 
 TEST(ConfigSemantic, ReadsEveryField) {
@@ -159,6 +159,6 @@ TEST(AppSemantic, AnUnreachableOllamaDoesNotBreakChat) {
     HttpResponse r = send_chat(app, "What is the capital of France?");
     EXPECT_EQ(r.status, 200);
     EXPECT_FALSE(cached(r));
-    EXPECT_NE(app.metrics().render().find("llmgate_semantic_cache_total{result=\"skipped\"} 1"),
+    EXPECT_NE(app.metrics().render().find("llmgate_semantic_cache_total{result=\"error\"} 1"),
               std::string::npos);
 }

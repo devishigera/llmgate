@@ -395,7 +395,8 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
         SemanticSlot s;
         std::string text;
         if (semantic_input(key->team, parsed.chat, s.scope, text)) {
-            if (auto vector = semantic_->embed(text)) {
+            std::string problem;
+            if (auto vector = semantic_->embed(text, &problem)) {
                 s.vector = std::move(*vector);
                 if (auto hit = semantic_->find(s.scope, s.vector)) {
                     info.cache_hit = true;
@@ -410,8 +411,15 @@ HttpResponse ChatHandler::handle_impl(const HttpRequest& request, RequestInfo& i
                 }
                 if (metrics_ != nullptr) metrics_->semantic_lookup("miss");
                 slot = std::move(s);
-            } else if (metrics_ != nullptr) {
-                metrics_->semantic_lookup("skipped");
+            } else {
+                // "error": the embedding model failed just now; "skipped": no vector was wanted or
+                // possible (a cooldown after an earlier failure, or text with nothing to embed).
+                if (metrics_ != nullptr) metrics_->semantic_lookup(problem.empty() ? "skipped" : "error");
+                if (!problem.empty() && logger_ != nullptr) {
+                    LogFields fields = LogFields::object();
+                    fields["reason"] = problem;
+                    logger_->log(LogLevel::Warn, "semantic_embed_failed", fields);
+                }
             }
         }
     }

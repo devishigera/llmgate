@@ -60,7 +60,7 @@ Embedding OllamaEmbedder::embed(const std::string& text) const {
         if (elapsed >= (timeout * 9) / 10) {
             throw EmbedError("embedding timed out after " + std::to_string(options_.timeout_ms) + " ms");
         }
-        throw EmbedError("cannot reach " + options_.url + " for embeddings");
+        throw EmbedError("cannot reach the embedding server (is Ollama running?)");
     }
 
     const int status = result->status;

@@ -275,6 +275,24 @@ TEST(SemanticCache, AFailingModelIsLeftAloneForTheCooldown) {
     EXPECT_EQ(s.embed_skipped, 1u);
 }
 
+TEST(SemanticCache, EmbedReportsWhyTheModelFailedButOnlyWhenItDid) {
+    Fixture f(options());
+    f.embedder->table["q"] = {1, 0};
+    std::string problem = "leftover";
+    EXPECT_TRUE(f.cache->embed("q", &problem).has_value());
+    EXPECT_TRUE(problem.empty());  // cleared on success
+
+    f.embedder->failing = true;
+    f.advance(seconds(1));
+    EXPECT_FALSE(f.cache->embed("q", &problem).has_value());
+    EXPECT_EQ(problem, "model is down");
+
+    EXPECT_FALSE(f.cache->embed("q", &problem).has_value());  // the cooldown: not a new failure
+    EXPECT_TRUE(problem.empty());
+    EXPECT_FALSE(f.cache->embed("   ", &problem).has_value());  // blank text: not a failure either
+    EXPECT_TRUE(problem.empty());
+}
+
 TEST(SemanticCache, ACooldownStartsAgainIfTheModelStillFails) {
     Fixture f(options());
     f.embedder->failing = true;
