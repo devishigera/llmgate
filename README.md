@@ -110,7 +110,7 @@ Every number comes from a script or tool in this repository, with the machine an
 | [docs/safety.md](docs/safety.md), [docs/semantic-cache.md](docs/semantic-cache.md), [docs/vector-index.md](docs/vector-index.md), [docs/evaluation.md](docs/evaluation.md) | The AI layer |
 | [docs/slo.md](docs/slo.md), [docs/monitoring.md](docs/monitoring.md), [docs/chaos.md](docs/chaos.md) | Observability and reliability |
 | [docs/docker.md](docs/docker.md), [docs/ci.md](docs/ci.md), [docs/signing.md](docs/signing.md), [docs/helm.md](docs/helm.md), [docs/kubernetes.md](docs/kubernetes.md), [docs/argocd.md](docs/argocd.md), [docs/rollouts.md](docs/rollouts.md), [docs/terraform.md](docs/terraform.md) | Build, ship and run |
-| [docs/build-guide.md](docs/build-guide.md) | The long beginner-friendly guide the project was built from, with the roadmap and interview preparation |
+| [docs/build-guide.md](docs/build-guide.md) | The long beginner-friendly guide the project was built from, with the roadmap |
 
 ## Repository layout
 
