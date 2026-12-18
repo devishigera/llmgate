@@ -806,9 +806,9 @@ See [docs/safety.md](safety.md), [docs/evaluation.md](evaluation.md), [docs/sema
 - [x] **Evaluation harness**: dataset of prompts, scoring, comparison report across providers/models.
 
 ### Phase 9: Polish (Weeks 11-12)
-- [ ] `docs/architecture.md` with diagrams.
-- [ ] `docs/design-note.md`: problem, options considered, decision, trade-offs (practice writing like a real engineering design review).
-- [ ] Final benchmark report with charts.
+- [x] `docs/architecture.md` with diagrams.
+- [x] `docs/design-note.md`: problem, options considered, decision, trade-offs (practice writing like a real engineering design review).
+- [x] Final benchmark report with charts. See [benchmark-report.md](benchmark-report.md).
 - [ ] 3-minute demo video/GIF.
 - [ ] Clean README, badges (CI status), tidy commit history, tagged release `v1.0.0`.
 
