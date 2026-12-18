@@ -36,7 +36,7 @@ def stat(vals):
     return statistics.median(vals), min(vals), max(vals)
 
 
-def chart(cells, metric, ylabel, title, out, scale):
+def chart(cells, metric, ylabel, title, out, scale, log=False):
     conns = sorted({k[2] for k in cells})
     engines = ["httplib", "epoll"]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=False)
@@ -62,6 +62,8 @@ def chart(cells, metric, ylabel, title, out, scale):
         ax.spines[["top", "right"]].set_visible(False)
         ax.grid(axis="y", alpha=0.25)
         ax.set_axisbelow(True)
+        if log:
+            ax.set_yscale("log")
     axes[0].set_ylabel(ylabel)
     axes[0].legend(frameon=False)
     fig.suptitle(title, fontsize=12)
@@ -77,8 +79,8 @@ def main():
     out = sys.argv[2].rstrip("/")
     chart(cells, "rps", "thousand requests / second", "Throughput (higher is better)",
           f"{out}/bench-throughput.png", 1000)
-    chart(cells, "p99", "p99 latency, milliseconds", "Tail latency (lower is better)",
-          f"{out}/bench-latency-p99.png", 1000)
+    chart(cells, "p99", "p99 latency, milliseconds (log scale)", "Tail latency (lower is better)",
+          f"{out}/bench-latency-p99.png", 1000, log=True)
     print("wrote", f"{out}/bench-throughput.png", f"{out}/bench-latency-p99.png")
 
 

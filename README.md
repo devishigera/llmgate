@@ -90,7 +90,7 @@ Every number comes from a script or tool in this repository, with the machine an
 * **Throughput.** About **129,000 requests/s** on cache hits and 124,000 on cache misses with an instant mock provider
   (Ubuntu ARM64 VM, 4 vCPUs, wrk on the same machine): that measures the server, not a model. [docs/benchmarks.md](docs/benchmarks.md)
 * **epoll vs threads.** At 1000 connections the thread-per-connection engine had a p99 of 801 ms and 92 timeouts; epoll
-  had 12.8 ms and none. At 10 connections the threaded engine was faster. [docs/engine-comparison.md](docs/engine-comparison.md)
+  had 12.8 ms and none. At 10 connections the threaded engine was faster. [docs/engine-comparison.md](docs/engine-comparison.md); full 48-run matrix with charts: [docs/benchmark-report.md](docs/benchmark-report.md)
 * **Rate limits per pod.** With in-memory limits, 1, 2 and 3 pods let 10, 20 and 30 requests through the same limit.
   Measured, documented, with the options for fixing it. [docs/design-rate-limits.md](docs/design-rate-limits.md)
 * **Vector search.** HNSW was about **32x faster** than brute force on 20,000 vectors with 100% recall@10 (and 53% on
@@ -106,6 +106,7 @@ Every number comes from a script or tool in this repository, with the machine an
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | The parts, the exact order of a request, failure behaviour, the delivery pipeline (with diagrams) |
 | [docs/design-note.md](docs/design-note.md) | The problem, the options considered for each decision, the trade-offs, what went wrong |
+| [docs/benchmark-report.md](docs/benchmark-report.md) | The final benchmark: both engines, cache hit and miss, 10 to 1000 connections, charts, limits |
 | [docs/operations.md](docs/operations.md) | Running it: routes, logs, metrics, configuration |
 | [docs/safety.md](docs/safety.md), [docs/semantic-cache.md](docs/semantic-cache.md), [docs/vector-index.md](docs/vector-index.md), [docs/evaluation.md](docs/evaluation.md) | The AI layer |
 | [docs/slo.md](docs/slo.md), [docs/monitoring.md](docs/monitoring.md), [docs/chaos.md](docs/chaos.md) | Observability and reliability |
