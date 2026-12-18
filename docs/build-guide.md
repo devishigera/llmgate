@@ -1,6 +1,6 @@
 # LLMGate build guide
 
-> The long-form guide that LLMGate was built from: concepts for beginners, how every component works, the build roadmap, testing, DevOps and interview preparation.
+> The long-form guide that LLMGate was built from: concepts for beginners, how every component works, the build roadmap, testing and DevOps.
 > For a short overview and a quick start, see the [project README](../README.md). For how the finished system is structured, see [architecture.md](architecture.md); for why it is that way, see [design-note.md](design-note.md).
 
 This guide is written for the builder. It starts from the very basics and walks through what the project is, why it exists, how every part works, which technologies are used, and the order it was built in. It was written before the code and updated as phases were finished, so where it differs from the code or from the other pages in `docs/`, **the code and those pages are right** (the API response in section 10 was corrected to match the code).
@@ -28,9 +28,8 @@ This guide is written for the builder. It starts from the very basics and walks 
 17. [Security Design](#17-security-design)
 18. [Benchmarking](#18-benchmarking)
 19. [Common Pitfalls](#19-common-pitfalls)
-20. [Resume Bullets and Interview Prep](#20-resume-bullets-and-interview-prep)
-21. [Glossary](#21-glossary)
-22. [Learning Resources](#22-learning-resources)
+20. [Glossary](#20-glossary)
+21. [Learning Resources](#21-learning-resources)
 
 ---
 
@@ -109,7 +108,7 @@ Clients do **not** need a native LLMGate build for their operating system. They 
 | **Exercises the fundamentals** | Threads, sockets, locks, data structures, networking, and the Linux process model are used for real, not just read about. |
 | **Covers the full stack of platform skills** | Backend service + containers + CI/CD + Kubernetes + IaC + observability + security + AI. |
 | **Backend only** | No frontend needed. You test it with `curl`. |
-| **Measurable** | You can benchmark it and put real numbers on a resume (requests/sec, p95 latency, cache hit rate). |
+| **Measurable** | You can benchmark it and report real numbers (requests/sec, p95 latency, cache hit rate). |
 
 ---
 
@@ -188,7 +187,7 @@ This sketch is the original design. For the current, detailed picture (component
 
 ## 6. Life of a Request
 
-Follow one request from start to finish. This is also a great way to explain the project in an interview.
+Follow one request from start to finish.
 
 1. **Connection accepted.** The server accepts a TCP connection and parses the HTTP request (method, path, headers, body). Oversized bodies are rejected early (security).
 2. **Authentication.** Read the `Authorization: Bearer <key>` header. Hash the key (SHA-256) and look it up in the key store. Unknown key returns `401`.
@@ -226,7 +225,7 @@ Each subsection explains **what it is**, **why it is needed**, **how to build it
 **Phase 3 (advanced):** Replace with your own **event-driven server**:
 - Non-blocking sockets + **epoll** (Linux-only, see the platform rule below) to watch thousands of connections with one thread.
 - An **event loop** thread accepts and reads; a **worker thread pool** runs handlers.
-- Benchmark the simple server against the epoll server and report the difference. That comparison is a strong interview story.
+- Benchmark the simple server against the epoll server and report the difference.
 
 **Concepts to understand:** blocking vs non-blocking I/O, file descriptors, `epoll_create1 / epoll_ctl / epoll_wait`, level-triggered vs edge-triggered, `SO_REUSEADDR`, backlog, keep-alive.
 
@@ -934,7 +933,7 @@ Measure and report:
 - Behavior under provider failure (does the breaker keep latency low?).
 - Hardware and settings used (for example: MacBook M2, Ubuntu ARM64 VM in VMware Fusion with N vCPUs and N GB RAM), so results are reproducible. Run final benchmarks in Ubuntu, because the deployment target is Linux, and label them as VM results; a dedicated Linux server will give different numbers.
 
-**Never invent numbers.** Put only measured values on your resume.
+**Never invent numbers.** Report only measured values.
 
 ---
 
@@ -958,38 +957,7 @@ Measure and report:
 
 ---
 
-## 20. Resume Bullets and Interview Prep
-
-### Resume bullets (replace X, Y, Z with your measured numbers)
-- Built **LLMGate**, a multi-threaded C++ LLM gateway enforcing per-team rate limits, token budgets, response caching, and provider failover; sustained **X req/s with p95 latency under Y ms** in load tests.
-- Implemented token-bucket rate limiter, LRU+TTL cache, circuit breaker, and write-ahead log from scratch; cache achieved **Z% hit rate** on repeated workloads, cutting provider calls accordingly.
-- Replaced thread-per-request design with an **epoll** event loop and worker pool, improving throughput by **X%** (benchmarked).
-- Containerized (multi-stage, non-root) and deployed to **Kubernetes** with probes and resource limits; CI/CD on **GitHub Actions** with ASan/TSan, Trivy scanning, and image signing; infrastructure via **Terraform/Helm**.
-- Added Prometheus/Grafana observability, defined SLOs with alerting, and validated resilience with chaos tests.
-
-### Questions you should be able to answer
-1. Walk me through a request from `curl` to response.
-2. How does a token bucket work? Why not a fixed window counter?
-3. How does your LRU cache achieve O(1)? What happens under concurrency?
-4. Explain the circuit breaker states and why half-open exists.
-5. Threads vs epoll: when is each better? What did your benchmark show?
-6. What is a race condition? Where could one occur in your code, and how did you test for it?
-7. What does `fsync` do and why does your WAL need it?
-8. What happens on `SIGTERM`? How does Kubernetes use it?
-9. How do liveness and readiness probes differ?
-10. How do containers isolate processes (namespaces, cgroups)?
-11. Rate limits are per-pod. What breaks when you scale to 5 replicas, and how would you fix it?
-12. How did you secure API keys? What is a timing attack?
-13. What are the limits of your prompt-injection filter?
-14. What is an SLO, an SLI, and an error budget?
-15. Why is LLMGate a hosted server instead of a program every user installs, and why do Windows and macOS clients need no special build?
-16. Why is epoll Linux-only, and how did you keep that out of the portable code?
-
-If you can answer all of these from memory using your own project as the example, you will stand out in almost any systems or backend interview.
-
----
-
-## 21. Glossary
+## 20. Glossary
 
 | Term | Meaning |
 |---|---|
@@ -1026,7 +994,7 @@ If you can answer all of these from memory using your own project as the example
 
 ---
 
-## 22. Learning Resources
+## 21. Learning Resources
 
 - **Sockets and networking:** *Beej's Guide to Network Programming*
 - **C++ concurrency:** *C++ Concurrency in Action* (Anthony Williams)
