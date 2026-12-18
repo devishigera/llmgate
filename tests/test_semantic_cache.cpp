@@ -372,3 +372,52 @@ TEST(SemanticCache, SafeToUseFromSeveralThreads) {
     EXPECT_GT(hits.load(), 0);
     EXPECT_LE(cache.size(), 50u);
 }
+
+// ---- the same cache on top of the HNSW index ---------------------------------------------------
+
+namespace {
+SemanticCacheOptions hnsw_options(float threshold = 0.9F, std::size_t capacity = 100, int ttl_s = 600) {
+    SemanticCacheOptions o = options(threshold, capacity, ttl_s);
+    o.index = SemanticIndexKind::Hnsw;
+    return o;
+}
+}  // namespace
+
+TEST(SemanticCacheHnsw, FindsSimilarAndRejectsFarQuestions) {
+    Fixture f(hnsw_options(0.9F));
+    f.cache->put("s", at(0), answer("Paris"));
+    EXPECT_EQ(f.cache->find("s", at(0.2))->content, "Paris");
+    EXPECT_FALSE(f.cache->find("s", at(0.5)).has_value());
+    EXPECT_FALSE(f.cache->find("other", at(0)).has_value());
+}
+
+TEST(SemanticCacheHnsw, ExpiryEvictionAndReplacementStillWork) {
+    Fixture f(hnsw_options(0.9F, 3, 600));
+    f.cache->put("s", at(0), answer("1"));
+    f.cache->put("s", at(1), answer("2"));
+    f.cache->put("s", at(2), answer("3"));
+    f.cache->put("s", at(3), answer("4"));  // evicts the oldest
+    EXPECT_EQ(f.cache->size(), 3u);
+    EXPECT_FALSE(f.cache->find("s", at(0)).has_value());
+    EXPECT_TRUE(f.cache->find("s", at(1)).has_value());
+
+    f.cache->put("s", at(3), answer("4 again"));  // replaces, does not add
+    EXPECT_EQ(f.cache->size(), 3u);
+    EXPECT_EQ(f.cache->find("s", at(3))->content, "4 again");
+
+    f.advance(seconds(601));
+    EXPECT_FALSE(f.cache->find("s", at(1)).has_value());
+    f.cache->put("s", at(2), answer("fresh"));
+    EXPECT_EQ(f.cache->size(), 1u);
+}
+
+TEST(SemanticCacheHnsw, ManyAnswersAreEachFoundByTheirOwnQuestion) {
+    Fixture f(hnsw_options(0.999F, 1000, 600));
+    for (int i = 0; i < 300; ++i) f.cache->put("s", at(i * 1.1), answer("a" + std::to_string(i)));
+    int found = 0;
+    for (int i = 0; i < 300; ++i) {
+        auto hit = f.cache->find("s", at(i * 1.1));
+        if (hit && hit->content == "a" + std::to_string(i)) ++found;
+    }
+    EXPECT_GE(found, 297);
+}

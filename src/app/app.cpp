@@ -45,6 +45,7 @@ std::unique_ptr<SemanticCache> make_semantic_cache(const SemanticCacheConfig& c,
     options.threshold = static_cast<float>(c.threshold);
     options.capacity = c.capacity;
     options.ttl = std::chrono::seconds(c.ttl_seconds);
+    options.index = c.index == "hnsw" ? SemanticIndexKind::Hnsw : SemanticIndexKind::BruteForce;
     return std::make_unique<SemanticCache>(std::move(embedder), options, clock);
 }
 

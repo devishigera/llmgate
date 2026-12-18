@@ -38,12 +38,13 @@ TEST(ConfigSemantic, IsOffByDefault) {
     EXPECT_EQ(c.semantic_cache.capacity, 1000u);
     EXPECT_EQ(c.semantic_cache.ttl_seconds, 600);
     EXPECT_EQ(c.semantic_cache.timeout_ms, 10000);
+    EXPECT_EQ(c.semantic_cache.index, "brute_force");
 }
 
 TEST(ConfigSemantic, ReadsEveryField) {
     Config c = load_config_from_string(with_semantic(
         R"({"enabled":true,"embedder":"ollama","url":"http://10.0.0.5:11434","model":"mxbai-embed-large",)"
-        R"("timeout_ms":1500,"dimensions":128,"threshold":0.85,"capacity":50,"ttl_seconds":30})"));
+        R"("timeout_ms":1500,"dimensions":128,"threshold":0.85,"index":"hnsw","capacity":50,"ttl_seconds":30})"));
     const SemanticCacheConfig& s = c.semantic_cache;
     EXPECT_TRUE(s.enabled);
     EXPECT_EQ(s.url, "http://10.0.0.5:11434");
@@ -53,6 +54,7 @@ TEST(ConfigSemantic, ReadsEveryField) {
     EXPECT_DOUBLE_EQ(s.threshold, 0.85);
     EXPECT_EQ(s.capacity, 50u);
     EXPECT_EQ(s.ttl_seconds, 30);
+    EXPECT_EQ(s.index, "hnsw");
 }
 
 TEST(ConfigSemantic, AcceptsAWholeNumberThreshold) {
@@ -66,6 +68,7 @@ TEST(ConfigSemantic, RejectsBadValuesAndNamesTheField) {
     EXPECT_TRUE(fails_with(R"({"threshold":0})", "semantic_cache.threshold"));
     EXPECT_TRUE(fails_with(R"({"threshold":1.5})", "semantic_cache.threshold"));
     EXPECT_TRUE(fails_with(R"({"threshold":"high"})", "semantic_cache.threshold"));
+    EXPECT_TRUE(fails_with(R"({"index":"annoy"})", "semantic_cache.index"));
     EXPECT_TRUE(fails_with(R"({"capacity":0})", "semantic_cache.capacity"));
     EXPECT_TRUE(fails_with(R"({"ttl_seconds":0})", "semantic_cache.ttl_seconds"));
     EXPECT_TRUE(fails_with(R"({"timeout_ms":0})", "semantic_cache.timeout_ms"));
@@ -147,6 +150,18 @@ TEST(AppSemantic, TheHashingEmbedderMatchesTheSameWordsWorkedDifferently) {
     bool noted = false;
     for (const auto& n : app.notes()) noted = noted || n.find("semantic cache on (hashing-256)") == 0;
     EXPECT_TRUE(noted);
+}
+
+TEST(AppSemantic, TheHnswIndexWorksThroughTheGateway) {
+    SemanticCacheConfig s;
+    s.enabled = true;
+    s.embedder = "hashing";
+    s.threshold = 0.8;
+    s.index = "hnsw";
+    App app(app_config(s));
+    EXPECT_FALSE(cached(send_chat(app, "What is the capital of France?")));
+    EXPECT_TRUE(cached(send_chat(app, "what is the CAPITAL of france")));
+    EXPECT_FALSE(cached(send_chat(app, "How do I bake sourdough bread?")));
 }
 
 TEST(AppSemantic, AnUnreachableOllamaDoesNotBreakChat) {

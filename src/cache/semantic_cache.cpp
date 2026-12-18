@@ -131,7 +131,7 @@ void SemanticCache::put(const std::string& scope, const semantic::Embedding& vec
 
     // Looked up only now: the erasing above may have removed the scope when it became empty.
     Scope& dest = scopes_[scope];
-    if (!dest.index) dest.index = std::make_unique<semantic::BruteForceIndex>(dimensions_);
+    if (!dest.index) dest.index = make_index();
 
     const std::uint64_t id = next_id_++;
     dest.index->add(id, vector);
@@ -142,6 +142,13 @@ void SemanticCache::put(const std::string& scope, const semantic::Embedding& vec
     entry.expires = now + options_.ttl;
     entry.order_pos = std::prev(order_.end());
     entries_.emplace(id, std::move(entry));
+}
+
+std::unique_ptr<semantic::VectorIndex> SemanticCache::make_index() const {
+    if (options_.index == SemanticIndexKind::Hnsw) {
+        return std::make_unique<semantic::HnswIndex>(dimensions_, options_.hnsw);
+    }
+    return std::make_unique<semantic::BruteForceIndex>(dimensions_);
 }
 
 void SemanticCache::erase_locked(std::uint64_t id) {

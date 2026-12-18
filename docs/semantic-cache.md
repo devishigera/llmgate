@@ -42,6 +42,7 @@ It is **off by default**.
 | `timeout_ms` | `10000` | longest wait for an embedding (ollama only). Ollama loads the model on first use (and again after it has been idle for about 5 minutes), which can take several seconds |
 | `dimensions` | `256` | vector size (hashing only) |
 | `threshold` | `0.92` | how similar two questions must be: above 0, at most 1. Higher = stricter |
+| `index` | `"brute_force"` | how earlier questions are searched: `"brute_force"` (exact) or `"hnsw"` (faster for very many entries, see `vector-index.md`) |
 | `capacity` | `1000` | most answers kept, over all teams; the oldest are dropped first |
 | `ttl_seconds` | `600` | how long an answer may be reused |
 
