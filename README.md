@@ -181,6 +181,8 @@ Clients do **not** need a native LLMGate build for their operating system. They 
   Operated by:    Docker -> GitHub Actions -> Kubernetes -> Prometheus/Grafana
 ```
 
+This sketch is the original design. For the current, detailed picture (components, the exact order of the request steps, failure behaviour, delivery pipeline) with diagrams, see [docs/architecture.md](docs/architecture.md).
+
 ---
 
 ## 6. Life of a Request
