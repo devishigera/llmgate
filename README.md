@@ -370,15 +370,21 @@ On `SIGTERM` (what Kubernetes sends): stop accepting new connections, finish in-
 - If similarity > threshold (e.g. 0.95), reuse the cached answer.
 - Start with brute-force search; then implement **LSH** (locality-sensitive hashing) or a small **HNSW** graph for fast approximate nearest-neighbor lookup.
 
+**Built:** brute-force and HNSW indexes behind one interface, an Ollama embedding client, and a per-team, per-model cache that never fails a request when the embedding model is down. See [docs/semantic-cache.md](docs/semantic-cache.md) and [docs/vector-index.md](docs/vector-index.md).
+
 ### 7.14 Safety Filter (security + AI, later phase)
 
 - **PII redaction:** regexes for emails, phone numbers, Aadhaar-like and card-like numbers; replace with placeholders before the text leaves your network.
 - **Prompt-injection heuristics:** flag phrases such as "ignore previous instructions"; log and optionally block.
 - Honest limitation to document: regex filters reduce risk but do not eliminate it.
 
+**Built:** see [docs/safety.md](docs/safety.md).
+
 ### 7.15 Evaluation Harness (AI, later phase)
 
 A command-line tool that sends a fixed set of test prompts through the gateway and scores answers (exact match, keyword match, or "LLM-as-judge"). Tracks quality, latency, and cost across providers. This is the foundation of "agent evals".
+
+**Built:** the `llmgate_eval` tool. See [docs/evaluation.md](docs/evaluation.md).
 
 ---
 
@@ -533,6 +539,8 @@ The same request works from a Windows, macOS or Linux client: replace `localhost
   ]
 }
 ```
+
+Optional blocks: `safety` (PII redaction and injection checks, see [docs/safety.md](docs/safety.md)) and `semantic_cache` (see [docs/semantic-cache.md](docs/semantic-cache.md)). Both are off by default.
 
 Secrets (provider API keys) come from **environment variables** (in Kubernetes: a `Secret`), never from files committed to Git.
 
@@ -788,9 +796,11 @@ See [docs/terraform.md](docs/terraform.md), [docs/helm.md](docs/helm.md), [docs/
 - [x] Image signing (cosign).
 
 ### Phase 8: AI Layer (Weeks 9-10)
-- [ ] Embedding client + **semantic cache** (brute-force first, then LSH/HNSW).
-- [ ] PII redaction + prompt-injection heuristics.
-- [ ] **Evaluation harness**: dataset of prompts, scoring, comparison report across providers/models.
+See [docs/safety.md](docs/safety.md), [docs/evaluation.md](docs/evaluation.md), [docs/semantic-cache.md](docs/semantic-cache.md) and [docs/vector-index.md](docs/vector-index.md).
+
+- [x] Embedding client + **semantic cache** (brute-force first, then HNSW). _Embedding model: `nomic-embed-text` served by Ollama. HNSW chosen over LSH: see docs/vector-index.md for the measured speed-up and recall._
+- [x] PII redaction + prompt-injection heuristics.
+- [x] **Evaluation harness**: dataset of prompts, scoring, comparison report across providers/models.
 
 ### Phase 9: Polish (Weeks 11-12)
 - [ ] `docs/architecture.md` with diagrams.
