@@ -28,13 +28,20 @@
 
 #include "llmgate/provider/provider.h"
 #include "llmgate/semantic/embedder.h"
+#include "llmgate/semantic/hnsw_index.h"
 #include "llmgate/semantic/vector.h"
 #include "llmgate/semantic/vector_index.h"
 #include "llmgate/util/clock.h"
 
 namespace llmgate {
 
+// How the earlier questions of a scope are searched: compare with every one (exact, fine up to a few
+// thousand questions per scope) or through an HNSW graph (approximate, faster for many more).
+enum class SemanticIndexKind { BruteForce, Hnsw };
+
 struct SemanticCacheOptions {
+    SemanticIndexKind index = SemanticIndexKind::BruteForce;
+    semantic::HnswOptions hnsw;  // used when index is Hnsw
     float threshold = 0.92F;  // 0 < threshold <= 1; higher = stricter (1 = only identical meaning-vectors)
     std::size_t capacity = 1000;  // most answers kept, over all scopes; the oldest go first
     std::chrono::milliseconds ttl = std::chrono::seconds(600);
@@ -84,9 +91,10 @@ private:
         std::list<std::uint64_t>::iterator order_pos;  // place in order_
     };
     struct Scope {
-        std::unique_ptr<semantic::BruteForceIndex> index;
+        std::unique_ptr<semantic::VectorIndex> index;
     };
 
+    std::unique_ptr<semantic::VectorIndex> make_index() const;
     void erase_locked(std::uint64_t id);
     void drop_expired_locked(TimePoint now);
 

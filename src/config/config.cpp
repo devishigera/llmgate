@@ -197,7 +197,7 @@ void parse_safety(const json& v, Config& cfg) {
 void parse_semantic_cache(const json& v, Config& cfg) {
     expect_object(v, "semantic_cache");
     reject_unknown(v, {"enabled", "embedder", "url", "model", "timeout_ms", "dimensions", "threshold",
-                       "capacity", "ttl_seconds"}, "semantic_cache");
+                       "index", "capacity", "ttl_seconds"}, "semantic_cache");
     SemanticCacheConfig& c = cfg.semantic_cache;
     if (const json* x = find(v, "enabled")) {
         if (!x->is_boolean()) fail("semantic_cache.enabled must be true or false");
@@ -224,6 +224,12 @@ void parse_semantic_cache(const json& v, Config& cfg) {
         c.threshold = as_number(*x, "semantic_cache.threshold");
         if (!(c.threshold > 0.0 && c.threshold <= 1.0)) {
             fail("semantic_cache.threshold must be above 0 and at most 1");
+        }
+    }
+    if (const json* x = find(v, "index")) {
+        c.index = as_string(*x, "semantic_cache.index");
+        if (c.index != "brute_force" && c.index != "hnsw") {
+            fail("semantic_cache.index must be \"brute_force\" or \"hnsw\"");
         }
     }
     if (const json* x = find(v, "capacity")) {
@@ -408,7 +414,7 @@ std::string describe(const Config& c) {
         const SemanticCacheConfig& sc = c.semantic_cache;
         out << "config: semantic_cache embedder=" << sc.embedder;
         if (sc.embedder == "ollama") out << " model=" << sc.model;
-        out << " threshold=" << sc.threshold << " capacity=" << sc.capacity << " ttl=" << sc.ttl_seconds << "s\n";
+        out << " threshold=" << sc.threshold << " capacity=" << sc.capacity << " ttl=" << sc.ttl_seconds << "s index=" << sc.index << "\n";
     }
     if (!c.wal.path.empty()) {
         out << "config: wal path=" << c.wal.path << " fsync=" << c.wal.fsync;

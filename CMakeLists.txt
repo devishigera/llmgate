@@ -59,6 +59,7 @@ add_library(llmgate_core
   src/semantic/vector_index.cpp
   src/semantic/embedder.cpp
   src/semantic/ollama_embedder.cpp
+  src/semantic/hnsw_index.cpp
   src/cache/semantic_cache.cpp
 )
 target_include_directories(llmgate_core PUBLIC include)
@@ -73,6 +74,10 @@ target_link_libraries(llmgate PRIVATE llmgate_core httplib::httplib Threads::Thr
 add_executable(llmgate_eval src/eval_main.cpp)
 target_compile_options(llmgate_eval PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(llmgate_eval PRIVATE llmgate_core Threads::Threads)
+
+add_executable(llmgate_index_bench src/index_bench_main.cpp)
+target_compile_options(llmgate_index_bench PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(llmgate_index_bench PRIVATE llmgate_core Threads::Threads)
 
 enable_testing()
 add_executable(llmgate_tests
@@ -112,6 +117,7 @@ add_executable(llmgate_tests
   tests/test_embedder.cpp
   tests/test_ollama_embedder.cpp
   tests/test_semantic_cache.cpp
+  tests/test_hnsw_index.cpp
   tests/test_chat_semantic.cpp
   tests/test_config_semantic.cpp
 )

@@ -87,6 +87,7 @@ struct SemanticCacheConfig {
     int timeout_ms = 10000;                       // ollama only: the first call after a pause waits for the model to load
     int dimensions = 256;                         // hashing only
     double threshold = 0.92;
+    std::string index = "brute_force";            // "brute_force" (exact) or "hnsw" (approximate, faster for very many entries)
     std::size_t capacity = 1000;
     int ttl_seconds = 600;
 };
